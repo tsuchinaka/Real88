@@ -10,6 +10,7 @@
 #pragma once
 
 class IO80211FlowQueue;  /* falta en este snapshot del MacKernelSDK; solo se usa como puntero */
+#include <IOKit/80211/IO80211Controller.h>
 #include <IOKit/80211/IO80211Interface.h>
 
 class AirportRTW88;

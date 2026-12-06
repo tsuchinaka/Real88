@@ -73,6 +73,7 @@ DRIVER_CFLAGS := \
     $(COMPAT_FLAGS) \
     -include $(COMPAT_DIR)/rtw88_compat.h \
     -I$(LINUX_SRC) \
+    -I$(abspath $(LINUX_SRC)/..) \
     -DRTW88_MACOS=1 \
     -D__KERNEL__ \
     -DCONFIG_RTW88_PCI=1 \
@@ -149,6 +150,7 @@ CHIP_SRCS := \
 # Compat C implementation
 COMPAT_SRCS := \
     $(COMPAT_DIR)/rtw88_thread_call.c \
+    $(COMPAT_DIR)/rtw88_pci_helpers.c \
     $(COMPAT_DIR)/rtw88_compat.c
 
 # Firmware loader — compiled with system headers only (no Linux compat headers)

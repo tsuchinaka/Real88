@@ -19,5 +19,7 @@ for personality in p['IOKitPersonalities'].values():
 undefined=subprocess.check_output(['xcrun','nm','-uj',str(exe)],text=True).splitlines()
 for symbol in ['_thread_call_cancel_wait','_OSRuntimeInitializeCPP','_OSRuntimeFinalizeCPP']:
     assert symbol not in undefined, symbol
+unresolved_rtw=[s for s in undefined if s.startswith(('_rtw','_rtw88'))]
+assert not unresolved_rtw, f'Unresolved rtw symbols: {unresolved_rtw}'
 subprocess.run(['codesign','--verify','--strict',str(b)],check=True)
 print('PASS: bundle/template versions, executable, PCI personality, ad hoc signature and forbidden imports')
