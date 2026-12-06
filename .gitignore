@@ -1,0 +1,12 @@
+.DS_Store
+*.o
+*.d
+*.log
+build/
+*.kext/
+!wifi/rtw88.kext/
+Real88.xcodeproj/xcuserdata/
+bluetooth/RealtekBluetoothFirmware.xcodeproj/xcuserdata/
+wifi/MacKernelSDK/
+wifi/rtw88-stable/
+wifi/src/compat/fw_blobs.c
