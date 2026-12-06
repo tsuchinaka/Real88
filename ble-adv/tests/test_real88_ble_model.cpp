@@ -71,6 +71,45 @@ int main() {
     act = onHciCommand(hci, cmdEnable, sizeof(cmdEnable), true, false);
     assert(act.beforeCount == 0U);
 
+    // Rotating the general RPA via 0x2005 re-arms handle 2 so next 0x2039 pushes new 0x2035
+    const uint8_t cmdRand2[9] {0x05, 0x20, 0x06, 0x77, 0x88, 0x99, 0xAA, 0xBB, 0xCC};
+    act = onHciCommand(hci, cmdRand2, sizeof(cmdRand2), true, false);
+    assert(act.rotatedRefresh && !act.sendSetAddress && act.beforeCount == 0U);
+    act = onHciCommand(hci, cmdEnable, sizeof(cmdEnable), true, false);
+    assert(act.beforeCount == 1U && act.beforeHandle[0] == 2U);
+    assert(std::memcmp(act.before[0] + 4, cmdRand2 + 3, 6U) == 0);
+
+    // Repeating 0x2005 with identical address must not churn re-arming
+    act = onHciCommand(hci, cmdRand2, sizeof(cmdRand2), true, false);
+    assert(!act.rotatedRefresh);
+
+    // HCI USB bmRequestType / bRequest matching (both 0x20 device and 0x21 interface)
+    assert(isHciUsbCommand(0x20U, 0x00U));
+    assert(isHciUsbCommand(0x21U, 0x00U));
+    assert(!isHciUsbCommand(0xA1U, 0x81U));
+    assert(!isHciUsbCommand(0x20U, 0x01U));
+
+    // Injected 0x2035 completion rewriting to HCI NOP preserves Num_HCI_Command_Packets
+    uint8_t injEvt[6] {kEvtCommandComplete, 4, 2, 0x35, 0x20, 0x00};
+    bool nopMatched = false;
+    const size_t nopLen = rewriteExtraCompletionToNop(injEvt, sizeof(injEvt), kOpLeSetAdvSetRandAddr, &nopMatched);
+    assert(nopMatched && nopLen == 5U && injEvt[1] == 3U && injEvt[2] == 2U && injEvt[3] == 0x00U && injEvt[4] == 0x00U);
+
+    // LE Create Connection / Extended Create Connection Own_Address_Type sanitization
+    uint8_t createConn[28] {};
+    createConn[0] = 0x0D; createConn[1] = 0x20; createConn[2] = 25U;
+    createConn[15] = 0x02U; // Own_Address_Type = RPA or Public
+    assert(rewriteOwnAddrTypeConn(createConn, sizeof(createConn), false) && createConn[15] == 0x00U);
+    createConn[15] = 0x01U;
+    assert(!rewriteOwnAddrTypeConn(createConn, sizeof(createConn), false));
+    assert(rewriteOwnAddrTypeConn(createConn, sizeof(createConn), true) && createConn[15] == 0x00U);
+
+    uint8_t extConn[13] {};
+    extConn[0] = 0x43; extConn[1] = 0x20; extConn[2] = 10U;
+    extConn[4] = 0x03U; // Own_Address_Type = RPA or Random
+    assert(rewriteOwnAddrTypeConn(extConn, sizeof(extConn), false) && extConn[4] == 0x01U);
+    assert(rewriteOwnAddrTypeConn(extConn, sizeof(extConn), true) && extConn[4] == 0x00U);
+
     // LE Event Mask sets bit 12 (0x10) + bit 9 (0x02 when irkList=true)
     uint8_t cmdMask[11] {0x01, 0x20, 0x08, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00};
     act = onHciCommand(hci, cmdMask, sizeof(cmdMask), true, true);

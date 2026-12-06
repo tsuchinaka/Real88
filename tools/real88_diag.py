@@ -59,7 +59,21 @@ def main():
             if any(k in l for k in ("HS10@", "UsbConnector", "kPortStatAddressFailureCount", "kPortStatEnumerationFailureCount")):
                 print(" ", l.strip())
 
-    # 5. system_profiler Bluetooth summary
+    # 5. Real88BLE root telemetry
+    root_props = run(["ioreg", "-d", "1", "-l", "-w", "0"])
+    ble_lines = [
+        line.strip()
+        for line in root_props.splitlines()
+        if re.search(r"\"Real88BLE[^\"]*\"\s*=", line)
+    ]
+    print("\n[Real88BLE Telemetry]")
+    if ble_lines:
+        for line in sorted(set(ble_lines)):
+            print(" ", line)
+    else:
+        print("  Real88BLE properties not present in IORegistry root")
+
+    # 6. system_profiler Bluetooth summary
     bt_prof = run(["system_profiler", "SPBluetoothDataType", "-json"])
     try:
         data = json.loads(bt_prof).get("SPBluetoothDataType", [{}])[0].get("controller_properties", {})

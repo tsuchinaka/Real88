@@ -33,6 +33,7 @@ static bool patchScanning = true;
 static bool patchDupFilter = false;
 static bool patchLocalKeys = false;
 static bool patchIrkList = false;
+static bool forceOwnPublic = false;
 static bool apfsHookWanted = true;
 static bool keepSymbols = false;
 
@@ -69,16 +70,36 @@ static int32_t irkLastAddStatus = -1;
 static int32_t irkLastResolutionStatus = -1;
 static constexpr uint64_t kIrkMarkerExpiryNs = 2000000000ULL;
 
-static uint32_t extraCommands {}, extraFailures {}, setAddresses {}, enableAddresses {}, eventMaskUpdates {};
+static int32_t advInjPending {};
+static int32_t maskInjPending {};
+
+static uint32_t commandsSeen {}, extraCommands {}, extraFailures {}, setAddresses {}, enableAddresses {};
+static uint32_t rotatedRefreshes {}, eventMaskUpdates {}, pipeEventsSeen {}, nopRewrites {}, ownConnRewrites {};
 static uint32_t irkAdds {}, irkRemoves {}, irkClears {}, irkUnknown {}, irkSendFailures {}, irkMarkers {}, irkMarkersRewritten {};
 
 static uint32_t bumpCounter(uint32_t &c) {
     return __atomic_add_fetch(&c, 1, __ATOMIC_RELAXED);
 }
 
+static bool decIfPositive(int32_t *counter) {
+    int32_t cur = __atomic_load_n(counter, __ATOMIC_ACQUIRE);
+    while (cur > 0) {
+        if (__atomic_compare_exchange_n(counter, &cur, cur - 1, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+            return true;
+    }
+    return false;
+}
+
 static void noteRoot(const char *key, uint32_t value) {
     if (auto *root = IORegistryEntry::getRegistryRoot()) {
         root->setProperty(key, value, 32);
+    }
+}
+
+static void noteRootStr(const char *key, const char *value) {
+    if (!value) return;
+    if (auto *root = IORegistryEntry::getRegistryRoot()) {
+        root->setProperty(key, value);
     }
 }
 
@@ -136,6 +157,8 @@ static void publishVerifyTelemetry(thread_call_param_t, thread_call_param_t) {
         noteRoot("Real88BLEIrkLastAddStatus", static_cast<uint32_t>(__atomic_load_n(&irkLastAddStatus, __ATOMIC_RELAXED)));
         noteRoot("Real88BLEIrkResolutionStatus", static_cast<uint32_t>(__atomic_load_n(&irkLastResolutionStatus, __ATOMIC_RELAXED)));
     }
+    noteRoot("Real88BLEPipeEventsSeen", __atomic_load_n(&pipeEventsSeen, __ATOMIC_RELAXED));
+    noteRoot("Real88BLENopRewrites", __atomic_load_n(&nopRewrites, __ATOMIC_RELAXED));
 }
 
 static void patched_cs_validate_page(vnode_t vp, memory_object_t pager, memory_object_offset_t page_offset,
@@ -415,12 +438,121 @@ static IOReturn handleIrkTranslation(void *that, IOService *provider, StandardUS
     return result;
 }
 
+struct PipeSlot {
+    int32_t busy;
+    IOUSBHostCompletion original;
+    IOMemoryDescriptor *buffer;
+    IOUSBHostCompletion wrapped;
+    bool isOutCommand;
+};
+
+static constexpr unsigned kPipeSlotCount = 32U;
+static PipeSlot pipeSlots[kPipeSlotCount] {};
+
+static void pipeSlotCompletion(void *owner, void *, IOReturn status, uint32_t bytesTransferred) {
+    auto *slot = static_cast<PipeSlot *>(owner);
+    const IOUSBHostCompletion original = slot->original;
+    IOMemoryDescriptor *buffer = slot->buffer;
+    const bool isOutCmd = slot->isOutCommand;
+
+    if (isOutCmd) {
+        if (buffer) {
+            buffer->complete(kIODirectionOut);
+            buffer->release();
+        }
+        slot->buffer = nullptr;
+        __atomic_store_n(&slot->busy, 0, __ATOMIC_RELEASE);
+        if (original.action) {
+            original.action(original.owner, original.parameter, status, bytesTransferred);
+        }
+        return;
+    }
+
+    if (status == kIOReturnSuccess && buffer && bytesTransferred >= 5U &&
+        buffer->getLength() >= 5U && buffer->prepare(kIODirectionInOut) == kIOReturnSuccess) {
+        bumpCounter(pipeEventsSeen);
+        uint8_t event[32] = {};
+        const size_t size = min(static_cast<size_t>(bytesTransferred), sizeof(event));
+        buffer->readBytes(0, event, size);
+
+        bool nopRewrote = false;
+        bool irkRewrote = false;
+        int irkAdd = -1;
+        int irkRes = -1;
+        size_t rewritten = size;
+
+        if (__atomic_load_n(&advInjPending, __ATOMIC_ACQUIRE) > 0) {
+            const size_t n = R88BLE::rewriteExtraCompletionToNop(event, size, R88BLE::kOpLeSetAdvSetRandAddr, &nopRewrote);
+            if (nopRewrote) {
+                decIfPositive(&advInjPending);
+                rewritten = n;
+                bumpCounter(nopRewrites);
+            }
+        }
+        if (!nopRewrote && __atomic_load_n(&maskInjPending, __ATOMIC_ACQUIRE) > 0) {
+            const size_t n = R88BLE::rewriteExtraCompletionToNop(event, size, R88BLE::kOpLeSetEventMask, &nopRewrote);
+            if (nopRewrote) {
+                decIfPositive(&maskInjPending);
+                rewritten = n;
+                bumpCounter(nopRewrites);
+            }
+        }
+
+        if (!nopRewrote && patchIrkList && irkLock) {
+            IOSimpleLockLock(irkLock);
+            if (irkMarkerCount) {
+                rewritten = R88BLE::rewriteIrkMarker(event, size, irkMarkerQueue[irkMarkerHead], &irkRewrote);
+                if (irkRewrote) {
+                    irkMarkerHead = static_cast<uint8_t>((irkMarkerHead + 1U) % kIrkMarkerQueueCap);
+                    --irkMarkerCount;
+                    irkMarkerSinceNs = irkMarkerCount ? nowNs() : 0ULL;
+                }
+            }
+            if (!irkRewrote) {
+                irkAdd = R88BLE::irkCompletionStatus(event, size, R88BLE::kOpLeAddDeviceToResList);
+                irkRes = R88BLE::irkCompletionStatus(event, size, R88BLE::kOpLeSetAddrResEnable);
+                if (irkRes > 0) __atomic_store_n(&irkResolutionOn, false, __ATOMIC_RELAXED);
+            }
+            IOSimpleLockUnlock(irkLock);
+        }
+
+        if ((nopRewrote || irkRewrote) && buffer->writeBytes(0, event, rewritten) == rewritten) {
+            bytesTransferred = static_cast<uint32_t>(rewritten);
+            if (irkRewrote) bumpCounter(irkMarkersRewritten);
+        }
+        if (irkAdd >= 0) __atomic_store_n(&irkLastAddStatus, irkAdd, __ATOMIC_RELAXED);
+        if (irkRes >= 0) __atomic_store_n(&irkLastResolutionStatus, irkRes, __ATOMIC_RELAXED);
+        buffer->complete(kIODirectionInOut);
+    }
+
+    slot->buffer = nullptr;
+    __atomic_store_n(&slot->busy, 0, __ATOMIC_RELEASE);
+    if (original.action) {
+        original.action(original.owner, original.parameter, status, bytesTransferred);
+    }
+}
+
+static PipeSlot *acquirePipeSlot(const IOUSBHostCompletion &orig, IOMemoryDescriptor *buf, bool isOutCmd) {
+    for (unsigned i = 0; i < kPipeSlotCount; ++i) {
+        int32_t expected = 0;
+        if (__atomic_compare_exchange_n(&pipeSlots[i].busy, &expected, 1, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            pipeSlots[i].original = orig;
+            pipeSlots[i].buffer = buf;
+            pipeSlots[i].isOutCommand = isOutCmd;
+            pipeSlots[i].wrapped = {&pipeSlots[i], pipeSlotCompletion, nullptr};
+            return &pipeSlots[i];
+        }
+    }
+    return nullptr;
+}
+
 static IOReturn patched_device_request(void *that, IOService *provider, StandardUSB::DeviceRequest &request, void *data,
                                        IOMemoryDescriptor *descriptor, unsigned int &length,
                                        IOUSBHostCompletion *completion, uint32_t timeout) {
-    uint8_t hci[32] = {};
+    uint8_t hci[96] = {};
     size_t hciLength = 0;
-    if (hciLock && (request.bmRequestType == 0x20U || request.bmRequestType == 0x21U) && isRealtekBluetooth(that)) {
+    const bool isRealtekBt = hciLock && R88BLE::isHciUsbCommand(request.bmRequestType, request.bRequest) && isRealtekBluetooth(that);
+    if (isRealtekBt) {
         if (data) {
             hciLength = min(static_cast<size_t>(request.wLength), sizeof(hci));
             lilu_os_memcpy(hci, data, hciLength);
@@ -429,6 +561,13 @@ static IOReturn patched_device_request(void *that, IOService *provider, Standard
             descriptor->readBytes(0, hci, hciLength);
             descriptor->complete(kIODirectionOut);
         }
+    }
+
+    if (hciLength >= 3U) {
+        const uint32_t seen = bumpCounter(commandsSeen);
+        noteRoot("Real88BLECommandsSeen", seen);
+        noteRoot("Real88BLEPipeEventsSeen", __atomic_load_n(&pipeEventsSeen, __ATOMIC_RELAXED));
+        noteRoot("Real88BLENopRewrites", __atomic_load_n(&nopRewrites, __ATOMIC_RELAXED));
     }
 
     if (patchIrkList && hciLength >= 3U) {
@@ -458,12 +597,23 @@ static IOReturn patched_device_request(void *that, IOService *provider, Standard
         IOLockUnlock(hciLock);
     }
 
+    if (action.rotatedRefresh) {
+        noteRoot("Real88BLERotatedRefreshes", bumpCounter(rotatedRefreshes));
+    }
+
     for (unsigned i = 0; i < action.beforeCount; ++i) {
+        __atomic_add_fetch(&advInjPending, 1, __ATOMIC_ACQ_REL);
         const IOReturn sent = sendExtra(that, provider, request, action.before[i], sizeof(action.before[i]), timeout);
         if (sent == kIOReturnSuccess) {
+            if (!ml_at_interrupt_context() && interruptPipe != nullptr) {
+                for (int w = 0; w < 50 && __atomic_load_n(&advInjPending, __ATOMIC_ACQUIRE) > 0; ++w) {
+                    IOSleep(1);
+                }
+            }
             noteRoot("Real88BLEExtraCommands", bumpCounter(extraCommands));
             noteRoot("Real88BLEEnableAddresses", bumpCounter(enableAddresses));
         } else {
+            decIfPositive(&advInjPending);
             IOLockLock(hciLock);
             if (hciOwner == that) hciState.checkAtEnable |= (1U << action.beforeHandle[i]);
             IOLockUnlock(hciLock);
@@ -471,13 +621,68 @@ static IOReturn patched_device_request(void *that, IOService *provider, Standard
         }
     }
 
+    void *passData = data;
+    IOMemoryDescriptor *passDesc = descriptor;
+    IOUSBHostCompletion *passCompletion = completion;
+    IOBufferMemoryDescriptor *ownedCmd = nullptr;
+    PipeSlot *outSlot = nullptr;
+
+    if (hciLength >= 5U && request.wLength <= sizeof(hci)) {
+        const uint16_t op = R88BLE::hciOpcode(hci, hciLength);
+        if ((op == R88BLE::kOpLeCreateConn || op == R88BLE::kOpLeExtCreateConn) &&
+            R88BLE::rewriteOwnAddrTypeConn(hci, hciLength, forceOwnPublic)) {
+            if (auto *buf = IOBufferMemoryDescriptor::withBytes(hci, hciLength, kIODirectionOut)) {
+                if (buf->prepare(kIODirectionOut) == kIOReturnSuccess) {
+                    if (completion != nullptr) {
+                        outSlot = acquirePipeSlot(*completion, buf, true);
+                        if (outSlot != nullptr) {
+                            ownedCmd = buf;
+                            passData = nullptr;
+                            passDesc = buf;
+                            passCompletion = &outSlot->wrapped;
+                            noteRoot("Real88BLEOwnConnRewrites", bumpCounter(ownConnRewrites));
+                        } else {
+                            buf->complete(kIODirectionOut);
+                            buf->release();
+                        }
+                    } else {
+                        ownedCmd = buf;
+                        passData = nullptr;
+                        passDesc = buf;
+                        noteRoot("Real88BLEOwnConnRewrites", bumpCounter(ownConnRewrites));
+                    }
+                } else {
+                    buf->release();
+                }
+            }
+        }
+    }
+
     const IOReturn result = FunctionCast(patched_device_request, orig_device_request)(
-        that, provider, request, data, descriptor, length, completion, timeout);
+        that, provider, request, passData, passDesc, length, passCompletion, timeout);
+
+    if (ownedCmd != nullptr) {
+        if (outSlot == nullptr) {
+            ownedCmd->complete(kIODirectionOut);
+            ownedCmd->release();
+        } else if (result != kIOReturnSuccess) {
+            outSlot->buffer = nullptr;
+            __atomic_store_n(&outSlot->busy, 0, __ATOMIC_RELEASE);
+            ownedCmd->complete(kIODirectionOut);
+            ownedCmd->release();
+        }
+    }
 
     if (action.sendSetAddress || action.sendEventMask) {
-        const IOReturn extra = (result == kIOReturnSuccess)
-            ? sendExtra(that, provider, request, action.output, action.outputLength, timeout)
-            : result;
+        int32_t *pendingCounter = action.sendSetAddress ? &advInjPending : &maskInjPending;
+        IOReturn extra = result;
+        if (result == kIOReturnSuccess) {
+            __atomic_add_fetch(pendingCounter, 1, __ATOMIC_ACQ_REL);
+            extra = sendExtra(that, provider, request, action.output, action.outputLength, timeout);
+            if (extra != kIOReturnSuccess) {
+                decIfPositive(pendingCounter);
+            }
+        }
         if (action.sendSetAddress && extra != kIOReturnSuccess) {
             IOLockLock(hciLock);
             if (hciOwner == that) hciState.addressedSets &= ~(1U << action.output[3]);
@@ -519,84 +724,26 @@ static bool patched_init_pipe_config(void *that, StandardUSB::EndpointDescriptor
     return res;
 }
 
-struct DelayedPipeCompletion {
-    IOUSBHostCompletion original;
-    IOMemoryDescriptor *buffer;
-    IOUSBHostCompletion wrapped;
-};
-
-static void irkPipeCompletion(void *owner, void *parameter, IOReturn status, uint32_t bytesTransferred) {
-    auto *delayed = static_cast<DelayedPipeCompletion *>(owner);
-    IOMemoryDescriptor *buffer = delayed->buffer;
-    if (status == kIOReturnSuccess && buffer && bytesTransferred >= 6U &&
-        buffer->getLength() >= 6U && buffer->prepare(kIODirectionInOut) == kIOReturnSuccess) {
-        uint8_t event[32] = {};
-        const size_t size = min(static_cast<size_t>(bytesTransferred), sizeof(event));
-        buffer->readBytes(0, event, size);
-
-        bool irkRewrote = false;
-        int irkAdd = -1;
-        int irkRes = -1;
-        size_t rewritten = size;
-
-        IOSimpleLockLock(irkLock);
-        if (irkMarkerCount) {
-            rewritten = R88BLE::rewriteIrkMarker(event, size, irkMarkerQueue[irkMarkerHead], &irkRewrote);
-            if (irkRewrote) {
-                irkMarkerHead = static_cast<uint8_t>((irkMarkerHead + 1U) % kIrkMarkerQueueCap);
-                --irkMarkerCount;
-                irkMarkerSinceNs = irkMarkerCount ? nowNs() : 0ULL;
-            }
-        }
-        if (!irkRewrote) {
-            irkAdd = R88BLE::irkCompletionStatus(event, size, R88BLE::kOpLeAddDeviceToResList);
-            irkRes = R88BLE::irkCompletionStatus(event, size, R88BLE::kOpLeSetAddrResEnable);
-            if (irkRes > 0) __atomic_store_n(&irkResolutionOn, false, __ATOMIC_RELAXED);
-        }
-        IOSimpleLockUnlock(irkLock);
-
-        if (irkRewrote && buffer->writeBytes(0, event, rewritten) == rewritten) {
-            bytesTransferred = static_cast<uint32_t>(rewritten);
-            bumpCounter(irkMarkersRewritten);
-        }
-        if (irkAdd >= 0) __atomic_store_n(&irkLastAddStatus, irkAdd, __ATOMIC_RELAXED);
-        if (irkRes >= 0) __atomic_store_n(&irkLastResolutionStatus, irkRes, __ATOMIC_RELAXED);
-        buffer->complete(kIODirectionInOut);
-    }
-
-    const IOUSBHostCompletion original = delayed->original;
-    IOFree(delayed, sizeof(*delayed));
-    if (original.action) {
-        original.action(original.owner, parameter, status, bytesTransferred);
-    }
-}
-
 static IOReturn patched_pipe_io(void *that, IOMemoryDescriptor *dataBuffer, uint32_t bytesTransferred,
                                 IOUSBHostCompletion *completion, uint32_t completionTimeoutMs) {
-    bool wrap = false;
-    if (patchIrkList && irkLock && completion && dataBuffer && that == interruptPipe) {
-        const uint64_t now = nowNs();
-        IOSimpleLockLock(irkLock);
-        if (irkMarkerCount && now - irkMarkerSinceNs > kIrkMarkerExpiryNs) {
-            irkMarkerHead = 0;
-            irkMarkerCount = 0;
-            irkMarkerSinceNs = 0;
+    if (hciLock && completion && dataBuffer && that == interruptPipe && dataBuffer->getLength() >= 5U) {
+        if (patchIrkList && irkLock) {
+            const uint64_t now = nowNs();
+            IOSimpleLockLock(irkLock);
+            if (irkMarkerCount && now - irkMarkerSinceNs > kIrkMarkerExpiryNs) {
+                irkMarkerHead = 0;
+                irkMarkerCount = 0;
+                irkMarkerSinceNs = 0;
+            }
+            IOSimpleLockUnlock(irkLock);
         }
-        if (dataBuffer->getLength() >= 6U) {
-            wrap = true;
-        }
-        IOSimpleLockUnlock(irkLock);
-    }
-    if (wrap) {
-        if (auto *delayed = static_cast<DelayedPipeCompletion *>(IOMalloc(sizeof(DelayedPipeCompletion)))) {
-            delayed->original = *completion;
-            delayed->buffer = dataBuffer;
-            delayed->wrapped = *completion;
-            delayed->wrapped.action = irkPipeCompletion;
-            delayed->wrapped.owner = delayed;
+        if (auto *slot = acquirePipeSlot(*completion, dataBuffer, false)) {
             const IOReturn res = FunctionCast(patched_pipe_io, orig_pipe_io)(
-                that, dataBuffer, bytesTransferred, &delayed->wrapped, completionTimeoutMs);
-            if (res != kIOReturnSuccess) IOFree(delayed, sizeof(*delayed));
+                that, dataBuffer, bytesTransferred, &slot->wrapped, completionTimeoutMs);
+            if (res != kIOReturnSuccess) {
+                slot->buffer = nullptr;
+                __atomic_store_n(&slot->busy, 0, __ATOMIC_RELEASE);
+            }
             return res;
         }
     }
@@ -626,6 +773,8 @@ PluginConfiguration ADDPR(config) {
         patchDupFilter = checkKernelArgument("-real88nodupfilter") || checkKernelArgument("-btleadvnodupfilter");
         patchLocalKeys = checkKernelArgument("-real88localkeys") || checkKernelArgument("-btleadvlocalkeys");
         patchIrkList = checkKernelArgument("-real88irklist") || checkKernelArgument("-btleadvirklist");
+        forceOwnPublic = checkKernelArgument("-real88ownpublic");
+        noteRoot("Real88BLEOwnPublic", forceOwnPublic ? 1U : 0U);
 
         pagesLock = IOLockAlloc();
         patchedPages = static_cast<R88BLE::PatchedPages *>(IOMalloc(sizeof(R88BLE::PatchedPages)));
@@ -707,35 +856,60 @@ PluginConfiguration ADDPR(config) {
         lilu.onKextLoadForce(&usbHostInfo, 1, [](void *, KernelPatcher &patcher, size_t index, mach_vm_address_t address, size_t size) {
             if (index != usbHostInfo.loadIndex || !hciLock) return;
 
+            static const char *const kInternalRequestSym =
+                "__ZN15IOUSBHostDevice21internalDeviceRequestEP9IOServiceRN11StandardUSB13DeviceRequestEPvP18IOMemoryDescriptorRjP19IOUSBHostCompletionj";
             static const char *const kDeviceRequestSym =
                 "__ZN15IOUSBHostDevice13deviceRequestEP9IOServiceRN11StandardUSB13DeviceRequestEPvP18IOMemoryDescriptorRjP19IOUSBHostCompletionj";
-            const mach_vm_address_t reqAddr = patcher.solveSymbol(index, kDeviceRequestSym, address, size);
+
+            const mach_vm_address_t intAddr = patcher.solveSymbol(index, kInternalRequestSym, address, size);
             patcher.clearError();
-            if (reqAddr && R88BLE::multiRouteWouldPanic(reinterpret_cast<const uint8_t *>(reqAddr))) {
-                SYSLOG("real88ble", "IOUSBHostDevice::deviceRequest already short-routed; yielding");
-                noteRoot("Real88BLEHookRouted", 2);
+            const char *chosenSym = nullptr;
+            const char *chosenVia = nullptr;
+            if (intAddr && !R88BLE::multiRouteWouldPanic(reinterpret_cast<const uint8_t *>(intAddr))) {
+                chosenSym = kInternalRequestSym;
+                chosenVia = "internalDeviceRequest";
+            } else {
+                const mach_vm_address_t reqAddr = patcher.solveSymbol(index, kDeviceRequestSym, address, size);
+                patcher.clearError();
+                if (reqAddr && R88BLE::multiRouteWouldPanic(reinterpret_cast<const uint8_t *>(reqAddr))) {
+                    SYSLOG("real88ble", "IOUSBHostDevice::deviceRequest already short-routed; yielding");
+                    noteRoot("Real88BLEHookRouted", 2);
+                    noteRootStr("Real88BLEHookVia", "yielded");
+                    return;
+                }
+                if (reqAddr) {
+                    chosenSym = kDeviceRequestSym;
+                    chosenVia = "deviceRequest";
+                }
+            }
+
+            if (!chosenSym) {
+                noteRoot("Real88BLEHookRouted", 0);
+                noteRootStr("Real88BLEHookVia", "missing");
                 return;
             }
 
-            KernelPatcher::RouteRequest route(kDeviceRequestSym, patched_device_request, orig_device_request);
+            KernelPatcher::RouteRequest route(chosenSym, patched_device_request, orig_device_request);
             const bool routed = patcher.routeMultiple(index, &route, 1, address, size);
             if (!routed) patcher.clearError();
             noteRoot("Real88BLEHookRouted", routed ? 1 : 0);
+            noteRootStr("Real88BLEHookVia", routed ? chosenVia : "failed");
 
-            if (patchIrkList && irkLock) {
-                static const char *const kPipeIoSym = "__ZN13IOUSBHostPipe2ioEP18IOMemoryDescriptorjP19IOUSBHostCompletionj";
-                static const char *const kInitPipeCfgSym = "__ZN13IOUSBHostPipe28initWithDescriptorsAndOwnersEPKN11StandardUSB18EndpointDescriptorEPKNS0_23ConfigurationDescriptorEP22AppleUSBHostControllerP15IOUSBHostDeviceP18IOUSBHostInterfaceht";
-                static const char *const kInitPipeSspSym = "__ZN13IOUSBHostPipe28initWithDescriptorsAndOwnersEPKN11StandardUSB18EndpointDescriptorEPKNS0_37SuperSpeedEndpointCompanionDescriptorEP22AppleUSBHostControllerP15IOUSBHostDeviceP18IOUSBHostInterfaceht";
+            // Always hook interrupt pipe I/O + pipe initialization so injected
+            // 0x2035 / 0x2001 Command Complete replies are cleanly rewritten to
+            // HCI NOP (preserving credits) and IRK translation works when enabled.
+            static const char *const kPipeIoSym = "__ZN13IOUSBHostPipe2ioEP18IOMemoryDescriptorjP19IOUSBHostCompletionj";
+            static const char *const kInitPipeCfgSym = "__ZN13IOUSBHostPipe28initWithDescriptorsAndOwnersEPKN11StandardUSB18EndpointDescriptorEPKNS0_23ConfigurationDescriptorEP22AppleUSBHostControllerP15IOUSBHostDeviceP18IOUSBHostInterfaceht";
+            static const char *const kInitPipeSspSym = "__ZN13IOUSBHostPipe28initWithDescriptorsAndOwnersEPKN11StandardUSB18EndpointDescriptorEPKNS0_37SuperSpeedEndpointCompanionDescriptorEP22AppleUSBHostControllerP15IOUSBHostDeviceP18IOUSBHostInterfaceht";
 
-                KernelPatcher::RouteRequest ioRoute(kPipeIoSym, patched_pipe_io, orig_pipe_io);
-                if (!patcher.routeMultiple(index, &ioRoute, 1, address, size)) patcher.clearError();
+            KernelPatcher::RouteRequest ioRoute(kPipeIoSym, patched_pipe_io, orig_pipe_io);
+            if (!patcher.routeMultiple(index, &ioRoute, 1, address, size)) patcher.clearError();
 
-                KernelPatcher::RouteRequest cfgRoute(kInitPipeCfgSym, patched_init_pipe_config, orig_init_pipe_config);
-                if (!patcher.routeMultiple(index, &cfgRoute, 1, address, size)) patcher.clearError();
+            KernelPatcher::RouteRequest cfgRoute(kInitPipeCfgSym, patched_init_pipe_config, orig_init_pipe_config);
+            if (!patcher.routeMultiple(index, &cfgRoute, 1, address, size)) patcher.clearError();
 
-                KernelPatcher::RouteRequest sspRoute(kInitPipeSspSym, patched_init_pipe, orig_init_pipe);
-                if (!patcher.routeMultiple(index, &sspRoute, 1, address, size)) patcher.clearError();
-            }
+            KernelPatcher::RouteRequest sspRoute(kInitPipeSspSym, patched_init_pipe, orig_init_pipe);
+            if (!patcher.routeMultiple(index, &sspRoute, 1, address, size)) patcher.clearError();
         });
     }
 };

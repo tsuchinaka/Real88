@@ -8,7 +8,10 @@ Because third-party USB Bluetooth dongles running under `BlueToolFixup` are clas
 
 1. **In-memory `/usr/sbin/bluetoothd` patching (`_cs_validate_page`):** enables extended advertising sets, extended scanning, per-set random address generation (`0x2035`), and extended create connection (`0x2043`) without modifying any file on the sealed APFS volume.
 2. **APFS integrity rescue (`_apfs_vnop_verify`):** preserves original bytes of every patched page (including `BlueToolFixup`'s pages when loaded after `BlueToolFixup`) and feeds them back during block re-verification / re-validation so `bluetoothd` never dies with APFS error `94` or `Code Signature Invalid`.
-3. **Realtek USB HCI hook (`IOUSBHostDevice::deviceRequest`):** isolates per-handle random addresses across advertising sets (`0x2036` / `0x2035` / `0x2039` / `0x203C` / `0x203D`) and sets LE Event Mask (`0x2001`) bit 12 (`LE Extended Advertising Report`).
+3. **Realtek USB HCI & Interrupt Pipe Hooks (`IOUSBHostDevice::internalDeviceRequest` + `IOUSBHostPipe::io`):**
+   - Isolates per-handle random addresses across advertising sets (`0x2036` / `0x2035` / `0x2039` / `0x203C` / `0x203D`) and refreshes active sets whenever `0x2005` rotates `bluetoothd`'s general RPA.
+   - Waits briefly for injected `0x2035` completion before enabling sets (`0x2039`) and rewrites injected `0x2035` / `0x2001` Command Complete events into HCI NOPs (`0x0000`) preserving credit counts (informed by `FranciumOS-org/BroadTek`).
+   - Sets LE Event Mask (`0x2001`) bit 12 (`LE Extended Advertising Report`) and sanitizes LL-Privacy-only `Own_Address_Type` (`0x02`/`0x03`) on `0x200D` / `0x2043` using cloned outbound `IOBufferMemoryDescriptor` buffers.
 
 ## Boot Arguments
 
@@ -17,6 +20,7 @@ Because third-party USB Bluetooth dongles running under `BlueToolFixup` are clas
 - `-real88nodupfilter`: strip `Filter_Duplicates` on extended scans for faster Continuity payload updates.
 - `-real88localkeys`: read paired LE keys from `System.keychain` instead of iCloud keychain fallback.
 - `-real88irklist`: translate Broadcom `0xFCE9` IRK commands into standard BT 5.0 resolving-list commands (`0x2027`-`0x202D`).
+- `-real88ownpublic`: force Public `Own_Address_Type` (`0x00`) on outgoing LE connections (`0x200D` / `0x2043`) via cloned outbound descriptors.
 - `-real88noapfs`: skip `_apfs_vnop_verify` hook.
 
 ## Build & Host Tests
@@ -28,4 +32,4 @@ make
 
 ## License
 
-GPL-3.0-only (see [LICENSE](LICENSE)). Pattern engineering and APFS page verification design are derived from `retropineaple/ForbiddenItlwm` (`BTLEAdvFixup`) and `acidanthera/BrcmPatchRAM` (`BlueToolFixup`).
+GPL-3.0-only (see [LICENSE](LICENSE)). Pattern engineering, APFS page verification, and USB/HCI transport hardening incorporate findings from `retropineaple/ForbiddenItlwm` (`BTLEAdvFixup`, GPL-3.0-only), `acidanthera/BrcmPatchRAM` (`BlueToolFixup`, BSD-3-Clause), and `FranciumOS-org/BroadTek` (MIT).

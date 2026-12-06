@@ -12,6 +12,7 @@ In compliance with Section 5 of the *Realtek AirPort Family Project License v1.0
    - Governed by [bluetooth/LICENSE](bluetooth/LICENSE) (**GPL-3.0-only**).
    - Firmware binaries under `bluetooth/RealtekBluetoothFirmware/fw/` carry Realtek redistribution notices matching `linux-firmware`.
 
-3. **`ble-adv/` (`Real88BLE.kext`, informed by `retropineaple/ForbiddenItlwm` `BTLEAdvFixup` and Acidanthera `BrcmPatchRAM` `BlueToolFixup`):**
+3. **`ble-adv/` (`Real88BLE.kext`, informed by `retropineaple/ForbiddenItlwm` `BTLEAdvFixup`, `FranciumOS-org/BroadTek`, and Acidanthera `BrcmPatchRAM` `BlueToolFixup`):**
    - Governed by [ble-adv/LICENSE](ble-adv/LICENSE) (**GPL-3.0-only**; `Lilu` / `MacKernelSDK` headers remain **BSD-3-Clause**).
    - macOS `bluetoothd` memory pattern methodology and LE Extended Advertising / IRK HCI translation concepts originate from `BTLEAdvFixup` (`retropineaple/ForbiddenItlwm`, GPL-3.0-only).
+   - `IOUSBHostDevice::internalDeviceRequest` chokepoint routing, `0x2005 -> 0x2035` pre-enable refresh & NOP completion rewriting, and cloned outbound `IOMemoryDescriptor` handling incorporate discoveries from `FranciumOS-org/BroadTek` (**MIT**).

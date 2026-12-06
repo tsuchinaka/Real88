@@ -39,6 +39,12 @@ inline uint16_t hciOpcode(const uint8_t *cmd, size_t len) {
     return (cmd && len >= 2U) ? static_cast<uint16_t>(cmd[0] | (static_cast<uint16_t>(cmd[1]) << 8)) : 0U;
 }
 
+constexpr bool isHciUsbCommand(uint8_t bmRequestType, uint8_t bRequest) {
+    return (bmRequestType & 0x80U) == 0x00U &&
+           (bmRequestType & 0x60U) == 0x20U &&
+           bRequest == 0x00U;
+}
+
 inline void formatSetAdvRandomAddrCmd(uint8_t *out, uint8_t handle, const uint8_t addr[6]) {
     out[0] = static_cast<uint8_t>(kOpLeSetAdvSetRandAddr & 0xffU);
     out[1] = static_cast<uint8_t>(kOpLeSetAdvSetRandAddr >> 8);
@@ -55,6 +61,7 @@ struct HciState {
     uint32_t knownSetAddresses;
     uint32_t addressedSets;
     uint32_t existingSets;
+    uint32_t randomOwnSets;
     uint32_t checkAtEnable;
 };
 
@@ -63,6 +70,7 @@ enum : unsigned { kMaxPreEnableCmds = 4U };
 struct HciAction {
     bool sendSetAddress;
     bool sendEventMask;
+    bool rotatedRefresh;
     uint8_t output[11];
     size_t outputLength;
     uint8_t before[kMaxPreEnableCmds][10];
@@ -86,9 +94,20 @@ inline HciAction onHciCommand(HciState &s, const uint8_t *hci, size_t len,
 
     case kOpLeSetRandomAddress:
         if (len >= 9U) {
+            const bool changed = !s.haveGeneralAddress || memcmp(s.generalAddress, hci + 3U, 6U) != 0;
             for (unsigned i = 0; i < 6U; ++i)
                 s.generalAddress[i] = hci[3U + i];
             s.haveGeneralAddress = true;
+            // When bluetoothd rotates its general RPA via 0x2005, re-arm any active
+            // random-address advertising sets that were not given a handle-specific 0x2035
+            // so the next 0x2039 enable pushes the fresh RPA down via 0x2035.
+            if (changed && s.randomOwnSets != 0U) {
+                s.addressedSets &= s.knownSetAddresses;
+                s.checkAtEnable |= (s.randomOwnSets & ~s.knownSetAddresses);
+                if ((s.randomOwnSets & ~s.knownSetAddresses) != 0U) {
+                    a.rotatedRefresh = true;
+                }
+            }
         }
         break;
 
@@ -106,18 +125,22 @@ inline HciAction onHciCommand(HciState &s, const uint8_t *hci, size_t len,
     case kOpLeSetExtAdvParams:
         if (len >= 4U && hci[3] < 32U)
             s.existingSets |= (1U << hci[3]);
-        // Only assign random address when Own_Address_Type == 1 and this handle
-        // was not already addressed after creation.
-        if (len >= 14U && hci[13] == 1U && hci[3] < 32U) {
+        if (len >= 14U && hci[3] < 32U) {
             const uint8_t h = hci[3];
-            const bool haveOwn = (s.knownSetAddresses & (1U << h)) != 0U;
-            if ((s.addressedSets & (1U << h)) == 0U && (s.haveGeneralAddress || haveOwn)) {
-                const uint8_t *chosen = haveOwn ? s.setAddress[h] : s.generalAddress;
-                s.addressedSets |= (1U << h);
-                s.checkAtEnable |= (1U << h);
-                a.sendSetAddress = true;
-                formatSetAdvRandomAddrCmd(a.output, h, chosen);
-                a.outputLength = 10U;
+            if (hci[13] == 1U) {
+                s.randomOwnSets |= (1U << h);
+                const bool haveOwn = (s.knownSetAddresses & (1U << h)) != 0U;
+                if ((s.addressedSets & (1U << h)) == 0U && (s.haveGeneralAddress || haveOwn)) {
+                    const uint8_t *chosen = haveOwn ? s.setAddress[h] : s.generalAddress;
+                    s.addressedSets |= (1U << h);
+                    s.checkAtEnable |= (1U << h);
+                    a.sendSetAddress = true;
+                    formatSetAdvRandomAddrCmd(a.output, h, chosen);
+                    a.outputLength = 10U;
+                }
+            } else {
+                s.randomOwnSets &= ~(1U << h);
+                s.checkAtEnable &= ~(1U << h);
             }
         }
         break;
@@ -145,6 +168,7 @@ inline HciAction onHciCommand(HciState &s, const uint8_t *hci, size_t len,
             s.addressedSets &= mask;
             s.knownSetAddresses &= mask;
             s.existingSets &= mask;
+            s.randomOwnSets &= mask;
             s.checkAtEnable &= mask;
             memset(s.setAddress[hci[3]], 0, 6U);
         }
@@ -154,6 +178,7 @@ inline HciAction onHciCommand(HciState &s, const uint8_t *hci, size_t len,
         s.addressedSets = 0U;
         s.knownSetAddresses = 0U;
         s.existingSets = 0U;
+        s.randomOwnSets = 0U;
         s.checkAtEnable = 0U;
         memset(s.setAddress, 0, sizeof(s.setAddress));
         break;
@@ -260,6 +285,62 @@ inline int irkCompletionStatus(const uint8_t *event, size_t length, uint16_t opc
         return -1;
     const uint16_t evOp = static_cast<uint16_t>(event[3] | (static_cast<uint16_t>(event[4]) << 8));
     return evOp == opcode ? event[5] : -1;
+}
+
+// Convert Command Complete of an injected HCI command (0x2035 / 0x2001) into an
+// HCI NOP completion (opcode 0x0000) while preserving Num_HCI_Command_Packets.
+inline size_t rewriteExtraCompletionToNop(uint8_t *event, size_t length, uint16_t expectedOpcode,
+                                          bool *matched = nullptr) {
+    if (matched)
+        *matched = false;
+    if (!event || length < 6U || event[0] != kEvtCommandComplete || event[1] < 4U)
+        return length;
+    const uint16_t evOp = static_cast<uint16_t>(event[3] | (static_cast<uint16_t>(event[4]) << 8));
+    if (evOp != expectedOpcode)
+        return length;
+    event[1] = 3U;
+    event[3] = 0x00U;
+    event[4] = 0x00U;
+    if (matched)
+        *matched = true;
+    return 5U;
+}
+
+// Rewrite Own_Address_Type in LE Create Connection (0x200D) / LE Extended Create
+// Connection (0x2043) so LL-Privacy-only types (0x02/0x03) or all types when
+// forcePublic is enabled cleanly fall back on controllers without hardware RL.
+inline bool rewriteOwnAddrTypeConn(uint8_t *hci, size_t len, bool forcePublic) {
+    if (!hci || len < 3U)
+        return false;
+    const uint16_t op = hciOpcode(hci, len);
+    const uint8_t plen = hci[2];
+    if (len < static_cast<size_t>(3U + plen))
+        return false;
+
+    size_t idx = 0;
+    if (op == kOpLeCreateConn) {
+        if (plen < 13U)
+            return false;
+        idx = 15U;
+    } else if (op == kOpLeExtCreateConn) {
+        if (plen < 2U)
+            return false;
+        idx = 4U;
+    } else {
+        return false;
+    }
+
+    const uint8_t cur = hci[idx];
+    uint8_t next = cur;
+    if (forcePublic && cur >= 0x01U) {
+        next = 0x00U;
+    } else if (cur >= 0x02U) {
+        next = static_cast<uint8_t>(cur & 1U);
+    }
+    if (next == cur)
+        return false;
+    hci[idx] = next;
+    return true;
 }
 
 } // namespace R88BLE

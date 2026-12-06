@@ -50,6 +50,7 @@ Boot-args for `Real88BLE.kext` (Sequoia `15.x`):
 - `-real88bleoff`: disable `Real88BLE` cleanly (also recommended before macOS OTA updates)
 - `-real88noscan`: skip Extended Scan patching
 - `-real88nodupfilter`, `-real88localkeys`, `-real88irklist`: opt-in duplicate filter, keychain BLE keys, and IRK resolving-list translation
+- `-real88ownpublic`: force Public `Own_Address_Type` (`0x00`) on outgoing LE connections (`0x200D` / `0x2043`)
 - `-real88noapfs`: skip `_apfs_vnop_verify` rescue hook
 - `-real88coex`: opt-in for `Real88WiFi` (`AirPort_RTW88` fork) to enable hardware Wi-Fi/BT coexistence
 
