@@ -1,5 +1,5 @@
 from pathlib import Path
-p = Path(__file__).resolve().parents[1] / 'MacKernelSDK/Headers/IOKit/80211/apple80211_var.h'
+p = Path(__file__).resolve().parents[1] / 'src/compat/IOKit/80211/apple80211_var.h'
 s = p.read_text()
 assert '#if __IO80211_TARGET < __MAC_13_0' in s
 assert 'APPLE80211_VIF_P2P_DEVICE   = 3' in s

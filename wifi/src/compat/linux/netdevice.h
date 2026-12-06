@@ -24,6 +24,8 @@ static inline struct net_device *alloc_netdev(int sizeof_priv, const char *name,
     return (struct net_device *)kzalloc(sizeof(struct net_device) + (size_t)sizeof_priv, GFP_KERNEL);
 }
 
+struct net_device *alloc_netdev_dummy(int sizeof_priv);
+
 static inline void free_netdev(struct net_device *dev) { kfree(dev); }
 static inline int register_netdev(struct net_device *dev) { return 0; }
 static inline void unregister_netdev(struct net_device *dev) {}

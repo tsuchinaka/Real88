@@ -131,6 +131,7 @@ typedef struct __attribute__((packed))
 
 #define HCI_OP_READ_LOCAL_VERSION 0x1001
 #define HCI_OP_RTL_READ_ROM_VERSION 0xfc6d
+#define HCI_OP_RTL_DROP_FW 0xfc66
 #define HCI_OP_RTL_DOWNLOAD_FW 0xfc20
 #define HCI_OP_RTL_READ_REG 0xfc61
 #define HCI_OP_RTL_COREDUMP 0xfcff
@@ -258,6 +259,10 @@ public:
     
     bool downloadFirmware(OSData *firmwarePatch);
     bool setupFirmware();
+    bool dropFirmwareAndReset();
+    bool probeLeCapabilities(uint64_t &outLeFeatures, uint8_t &outMaxAdvSets);
+    void releaseTransport();
+    static bool sendEP0DropFirmwareAndReset(IOUSBHostDevice *dev, IOService *forClient = nullptr);
 
 private:
     static OSData *loadFirmwareFromFile(const char *fileName);

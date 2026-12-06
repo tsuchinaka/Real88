@@ -11,13 +11,18 @@
 OSDefineMetaClassAndStructors(RtlBluetoothOps, BtRtl)
 
 bool RtlBluetoothOps::setup() {
-    XYLog("RtlBluetoothOps: setup firmware start\n");
+    XYLog("Real88BT: setup firmware start\n");
+    if (setupFirmware()) {
+        return true;
+    }
+    XYLog("Real88BT: setupFirmware failed; issuing 0xFC66 drop_fw + 0x0C03 HCI_RESET and retrying\n");
+    dropFirmwareAndReset();
     return setupFirmware();
 }
 
 bool RtlBluetoothOps::shutdown() {
-    XYLog("RtlBluetoothOps: shutdown -> HCI reset\n");
-    return resetToBootloader();
+    XYLog("Real88BT: shutdown -> dropFirmwareAndReset\n");
+    return dropFirmwareAndReset();
 }
 
 bool RtlBluetoothOps::getFirmwareName(char *fwname, size_t len) {

@@ -221,6 +221,9 @@ private:
     void      clearKeys();
     void      releaseSta();
     bool      abortActiveScan(bool waitForIdle);
+    struct ieee80211_channel *findBandChannel(uint16_t channel) const;
+    bool      enterAwdlOffChannelWindow();
+    void      leaveAwdlOffChannelWindow();
     void      restoreConnectedChannel();
     bool      installKey(struct ieee80211_key_conf **slot, bool pairwise,
                          uint8_t keyidx, uint32_t cipher,
@@ -301,6 +304,7 @@ private:
     IOCommandGate      *_gate         = nullptr;
     IOTimerEventSource *_timer        = nullptr;
     IOLock             *_lock         = nullptr;
+    IOLock             *_awdlWindowLock = nullptr;
 
     RTW88State          _state        = RTW88_STATE_IDLE;
     bool                _connectCancelled = true;

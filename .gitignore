@@ -8,5 +8,9 @@ build/
 Real88.xcodeproj/xcuserdata/
 bluetooth/RealtekBluetoothFirmware.xcodeproj/xcuserdata/
 wifi/MacKernelSDK/
+wifi/MacKernelSDK
 wifi/rtw88-stable/
+rtw88-stable/
+rtw88-stable
+.upstream-rtw88/
 wifi/src/compat/fw_blobs.c

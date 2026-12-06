@@ -5,6 +5,7 @@
 #define ETH_ALEN    6
 #define ETH_HLEN    14
 #define ETH_FCS_LEN 4
+#define FCS_LEN     4
 #define ETH_FRAME_LEN 1514
 #define ETH_DATA_LEN  1500
 #define ETH_MIN_MTU   68

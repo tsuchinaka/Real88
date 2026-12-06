@@ -10,7 +10,7 @@ def run(args):return subprocess.check_output(args,cwd=r,text=True)
 line=next(x for x in run(['make','-Bn','airport']).splitlines() if x.startswith('xcrun clang++') and ' -c ' in x and '/AirportRTW88.cpp' in x)
 with tempfile.TemporaryDirectory() as td:
  p=Path(td);results=[]
- for i,header in enumerate([r/'MacKernelSDK/Headers/IOKit/80211/apple80211_ioctl.h',ref]):
+ for i,header in enumerate([r/'src/compat/IOKit/80211/apple80211_ioctl.h',ref]):
   src=p/f'{i}.cpp';obj=p/f'{i}.s'
   src.write_text('#include "'+str(header)+'"\nextern "C" { unsigned long abi[] = {'+','.join(expr)+'}; }\n')
   args=shlex.split(line);args[args.index('-c')+1]=str(src);args[args.index('-c')]='-S';args[args.index('-o')+1]=str(obj)

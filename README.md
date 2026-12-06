@@ -19,9 +19,9 @@ Baseline telemetry observed prior to `Real88` fixes:
 
 | Path | Component | Upstream Base & Role |
 | --- | --- | --- |
-| [`wifi/`](wifi/) | PCIe Wi-Fi & `awdl0` | Fork of `xnoah222/Airport_RTW88` (`rtw88` Linux backend + `IO80211FamilyLegacy`/`IOSkywalkFamily` bridge + AWDL manager). Built with Linux `rtw88` (`thegwchr/rtw88-stable`, GPL-2.0) and `MacKernelSDK` (BSD-3-Clause). |
-| [`bluetooth/`](bluetooth/) | USB Firmware & Warm-Boot Unstick | Fork of `RealtekBluetoothFirmware` (`BtRtl`, `rtl8822cu_fw.bin`, GPL-3.0). Compiles cleanly with Xcode CLT `-mkernel`; roadmap merges deterministic `0xFC66` (`drop_fw`) + `0x0C03` (`HCI_RESET`) recovery directly into driver lifecycle. |
-| [`ble-adv/`](ble-adv/) | BLE Advertising Model & Lilu Companion | Host-testable C++17 model ([Real88BLEModel.hpp](ble-adv/Real88BLEModel.hpp)) and ASan/UBSan tests for LE Extended Advertising opcodes, per-handle Random Address tracking, and RTL8822C warm-boot heuristics (informed by `ForbiddenItlwm/BTLEAdvFixup`, GPL-3.0). |
+| [`wifi/`](wifi/) | PCIe Wi-Fi & `awdl0` (`Real88WiFi.kext`) | Independent build (`com.tsuchinaka.Real88WiFi` `0.1.0`) derived from `xnoah222/Airport_RTW88` + `lwfinger/rtw88` (GPL-2.0) + `OpenIntelWireless/itlwm` (`IOKit/80211`) + `MacKernelSDK` (BSD-3-Clause). Implements `APPLE80211_IOC_CURRENT_NETWORK` (`103`), bounded off-channel AWDL TX window, and opt-in `-real88coex` BT coexistence. |
+| [`bluetooth/`](bluetooth/) | USB Firmware & Warm-Boot Recovery (`Real88BT.kext`) | Fork (`com.tsuchinaka.Real88BT` `1.0.0`) of `RealtekBluetoothFirmware` (`BtRtl`, `rtl8822cu_fw.bin`, GPL-3.0-only). Fixes warm-reboot `0xFC66` (`drop_fw`) + `0x0C03` (`HCI_RESET`) recovery, `>127` fragment wrap (`0x7f -> 0x01`), USB interrupt race, bulk buffer leak, and clean `IOUSBHostInterface` handoff. |
+| [`ble-adv/`](ble-adv/) | BLE Advertising Companion (`Real88BLE.kext`) | Lilu companion (`com.tsuchinaka.Real88BLE` `0.1.0`, macOS Sequoia `15.x`, GPL-3.0-only) patching `/usr/sbin/bluetoothd` (`24H241`) in RAM for LE Extended Advertising/Scan/Random Address + APFS verify rescue, plus USB HCI hooks and host ASan/UBSan tests (`Real88BLEModel.hpp`). |
 | [`tools/`](tools/) | Diagnostics | [real88_diag.py](tools/real88_diag.py) snapshots loaded kexts, `awdl0`, `AirportRTW88` AWDL counters, USB `HS10` errors, and `SPBluetoothDataType` without `sudo`. |
 
 ## Quick Checks & Build
@@ -32,20 +32,37 @@ Run live hardware diagnostics:
 python3 tools/real88_diag.py
 ```
 
-Run `ble-adv` host unit tests (ASan + UBSan):
-
-```sh
-clang++ -std=c++17 -O2 -Wall -Wextra -fsanitize=address,undefined \
-  ble-adv/tests/test_real88_ble_model.cpp -o /tmp/test_real88_ble_model && /tmp/test_real88_ble_model
-```
-
-Build the Bluetooth firmware loader kext (clean macOS Xcode CLT build):
+Build and test Bluetooth firmware kext (`Real88BT.kext`):
 
 ```sh
 cd bluetooth && make
+clang++ -std=c++17 -O2 -Wall -Wextra -fsanitize=address,undefined \
+  bluetooth/tests/test_bt_frag_seq.cpp -o /tmp/test_bt_frag_seq && /tmp/test_bt_frag_seq
 ```
 
-See [wifi/README.md](wifi/README.md) and [wifi/.github/workflows/build.yml](wifi/.github/workflows/build.yml) for `rtw88-stable` + `MacKernelSDK` prerequisites when building `wifi/`.
+Build and test Sequoia BLE companion (`Real88BLE.kext`):
+
+```sh
+cd ble-adv && make test && make
+```
+
+Boot-args for `Real88BLE.kext` (Sequoia `15.x`):
+- `-real88bleoff`: disable `Real88BLE` cleanly (also recommended before macOS OTA updates)
+- `-real88noscan`: skip Extended Scan patching
+- `-real88nodupfilter`, `-real88localkeys`, `-real88irklist`: opt-in duplicate filter, keychain BLE keys, and IRK resolving-list translation
+- `-real88noapfs`: skip `_apfs_vnop_verify` rescue hook
+- `-real88coex`: opt-in for `Real88WiFi` (`AirPort_RTW88` fork) to enable hardware Wi-Fi/BT coexistence
+
+Build `Real88WiFi.kext` and run offline ABI/contract tests (requires `lwfinger/rtw88` + `MacKernelSDK` paths configured in `wifi/Makefile`):
+
+```sh
+cd wifi && make airport
+python3 wifi/tests/verify_bundle.py wifi/build/out/Real88WiFi.kext
+python3 wifi/tests/audit_offline.py wifi/build/out/Real88WiFi.kext
+python3 wifi/tests/compare_airport_abi.py
+```
+
+Note on warm-rebooted USB BT: if `0BDA:B00C` already dropped off `HS10` on a prior warm reboot before installing `Real88BT.kext`, perform one full shutdown (`Apagar equipo`) followed by a cold power-on so the USB hub re-enumerates `0BDA:B00C`.
 
 ## License
 

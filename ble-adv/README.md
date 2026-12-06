@@ -1,17 +1,31 @@
-# Real88 BLE / Continuity Module (`ble-adv/`)
+# Real88BLE (`Real88BLE.kext`)
 
-This directory holds the host-testable Bluetooth Low Energy (BLE) Extended Advertising and Realtek HCI decision model (`Real88BLEModel.hpp`) and ASan/UBSan tests (`tests/test_real88_ble_model.cpp`), alongside the planned Lilu companion targeting `RTL8822CE` (`0BDA:B00C`) on macOS Sequoia `15.8.3 (24H241)`.
+`Real88BLE.kext` is the Lilu companion for Realtek RTL8822CE Bluetooth (`0x0BDA:0xB00C` / `0xC822` / `0xC123` / `0x13D3:0x3548`) on macOS Sequoia `15.7.x - 15.8.3 (24H241)`.
 
-## Design goals
+Because third-party USB Bluetooth dongles running under `BlueToolFixup` are classified by `/usr/sbin/bluetoothd` as chip ID `0` (`THIRD_PARTY_DONGLE`), Apple's daemon skips `LE_InitMultipleAdvertising`, disables per-set random addresses (`0x2035`), and skips extended scanning (`0x2041`/`0x2042`) and extended connection creation (`0x2043`), preventing AirDrop's multi-set Continuity beacons from starting.
 
-1. Track per-handle Random Addresses cleanly across AirDrop / Handoff advertising sets (`AdvSetAddressCache`).
-2. Classify hardware LE Extended Advertising support (`0x2003` / `0x203B`) vs legacy translation requirements on Realtek USB controllers.
-3. Detect RTL8822C (`0x8822`) warm-boot firmware lockups requiring `0xFC66` (`drop_fw`) + `0x0C03` (`HCI_RESET`).
-4. Prepare safe runtime `bluetoothd` integration modeled after `ForbiddenItlwm/BTLEAdvFixup` (`GPL-3.0-only`) without colliding with `BlueToolFixup`.
+## What `Real88BLE.kext` Does
 
-## Host unit tests
+1. **In-memory `/usr/sbin/bluetoothd` patching (`_cs_validate_page`):** enables extended advertising sets, extended scanning, per-set random address generation (`0x2035`), and extended create connection (`0x2043`) without modifying any file on the sealed APFS volume.
+2. **APFS integrity rescue (`_apfs_vnop_verify`):** preserves original bytes of every patched page (including `BlueToolFixup`'s pages when loaded after `BlueToolFixup`) and feeds them back during block re-verification / re-validation so `bluetoothd` never dies with APFS error `94` or `Code Signature Invalid`.
+3. **Realtek USB HCI hook (`IOUSBHostDevice::deviceRequest`):** isolates per-handle random addresses across advertising sets (`0x2036` / `0x2035` / `0x2039` / `0x203C` / `0x203D`) and sets LE Event Mask (`0x2001`) bit 12 (`LE Extended Advertising Report`).
+
+## Boot Arguments
+
+- `-real88bleoff` / `-btleadvoff`: disable `Real88BLE` completely (recommended before macOS system updates).
+- `-real88noscan`: skip extended scan patching and extended scan event mask bit.
+- `-real88nodupfilter`: strip `Filter_Duplicates` on extended scans for faster Continuity payload updates.
+- `-real88localkeys`: read paired LE keys from `System.keychain` instead of iCloud keychain fallback.
+- `-real88irklist`: translate Broadcom `0xFCE9` IRK commands into standard BT 5.0 resolving-list commands (`0x2027`-`0x202D`).
+- `-real88noapfs`: skip `_apfs_vnop_verify` hook.
+
+## Build & Host Tests
 
 ```sh
-clang++ -std=c++17 -O2 -Wall -Wextra -fsanitize=address,undefined tests/test_real88_ble_model.cpp -o /tmp/test_real88_ble_model
-/tmp/test_real88_ble_model
+make test
+make
 ```
+
+## License
+
+GPL-3.0-only (see [LICENSE](LICENSE)). Pattern engineering and APFS page verification design are derived from `retropineaple/ForbiddenItlwm` (`BTLEAdvFixup`) and `acidanthera/BrcmPatchRAM` (`BlueToolFixup`).

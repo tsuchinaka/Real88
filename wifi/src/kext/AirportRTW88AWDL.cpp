@@ -233,9 +233,9 @@ SInt32 AirportRTW88::apple80211VirtualRequest(UInt request_type, int request_num
         /* AirportItlwm master: element 45 + CBW20/40 + SGI20 + SGI40.
          * The pinned header names these fields unk1/unk3 but the bundled
          * AirportItlwm fixture confirms their exact offsets. */
-        d->unk1 = 45;
-        d->unk3 = 0x0062;
-        IOLog("AirPort_RTW88: AWDL HT_CAPABILITY cap=0x%x\n", d->unk3);
+        d->hc_id = 45;
+        d->hc_cap = 0x0062;
+        IOLog("AirPort_RTW88: AWDL HT_CAPABILITY cap=0x%x\n", d->hc_cap);
         return kIOReturnSuccess;
     }
 
@@ -471,6 +471,11 @@ SInt32 AirportRTW88::apple80211VirtualRequest(UInt request_type, int request_num
         else { bzero(d, sizeof(*d)); d->version = APPLE80211_VERSION; d->mode = _awdlManager->actionFrameTxMode(); }
         return kIOReturnSuccess;
     }
+
+    case APPLE80211_IOC_CURRENT_NETWORK:
+        if (set) return kIOReturnUnsupported;
+        if (!data) return kIOReturnBadArgument;
+        return handleCURRENT_NETWORK(static_cast<struct apple80211_scan_result *>(data));
 
     case APPLE80211_IOC_AWDL_OOB_AUTO_REQUEST:
         /* AirportItlwm only consumes this as a SET. The large private OOB

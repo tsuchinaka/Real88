@@ -7,7 +7,7 @@
 #include <stdint.h>
 #include <string.h>
 
-namespace Real88BLE {
+namespace R88BLE {
 
 // Standard Bluetooth HCI & LE Extended Advertising opcodes (BT Core 5.0+).
 enum : uint16_t {
@@ -121,4 +121,4 @@ constexpr uint8_t adjustExtScanEnableFilterDuplicates(uint8_t scanEnable, uint8_
     return 0U;
 }
 
-} // namespace Real88BLE
+} // namespace R88BLE

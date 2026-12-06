@@ -22,6 +22,7 @@
 typedef struct {
     int status;
     uint32_t dataLen;
+    bool done;
 } InterruptResp;
 
 class USBDeviceController : public OSObject {
@@ -44,7 +45,9 @@ public:
     IOReturn interruptPipeRead(void *buf, uint32_t buf_size, uint32_t *size, uint32_t timeout);
     
     IOReturn sendHCIRequest(HciCommandHdr *cmd, uint32_t timeout);
-    
+
+    static IOReturn sendEP0HCIRequest(IOUSBHostDevice *dev, const HciCommandHdr *cmd, uint32_t timeout, IOService *forClient = nullptr);
+
     IOReturn bulkWrite(const void *data, uint32_t length, uint32_t timeout);
     
     const char* stringFromReturn(IOReturn code);

@@ -1,5 +1,5 @@
 from pathlib import Path
-h = (Path(__file__).parents[1] / 'MacKernelSDK/Headers/IOKit/80211/IO80211VirtualInterface.h').read_text()
+h = (Path(__file__).parents[1] / 'src/compat/IOKit/80211/IO80211VirtualInterface.h').read_text()
 required = [
     'void startOutputQueues(void);',
     'void stopOutputQueues(void);',

@@ -155,6 +155,14 @@ static inline int ieee80211_is_nullfunc(__le16 fc)
 {
     return (le16_to_cpu(fc) & (0x00fc | 0x000c)) == (0x0048 | IEEE80211_FTYPE_DATA);
 }
+static inline int ieee80211_is_qos_nullfunc(__le16 fc)
+{
+    return (le16_to_cpu(fc) & (0x00fc | 0x000c)) == (0x00c8 | IEEE80211_FTYPE_DATA);
+}
+static inline int ieee80211_is_any_nullfunc(__le16 fc)
+{
+    return ieee80211_is_nullfunc(fc) || ieee80211_is_qos_nullfunc(fc);
+}
 static inline int ieee80211_is_data_qos(__le16 fc)
 {
     return ((le16_to_cpu(fc) & (0x000c | 0x0080)) == (IEEE80211_FTYPE_DATA | 0x0080));
@@ -301,6 +309,7 @@ struct wiphy {
     void (*reg_notifier)(struct wiphy *wiphy, struct regulatory_request *request);
     /* ext features bitmap — one bit per enum nl80211_ext_feature_index */
     u8    ext_features[(NUM_NL80211_EXT_FEATURES + 7) / 8];
+    char  fw_version[32];
 };
 
 static inline void wiphy_ext_feature_set(struct wiphy *wiphy,
@@ -1452,7 +1461,9 @@ void ieee80211_tx_info_clear_status(struct ieee80211_tx_info *);
 void ieee80211_txq_get_depth(struct ieee80211_txq *, unsigned long *, unsigned long *);
 u8 ieee80211_vif_type_p2p(struct ieee80211_vif *);
 int cfg80211_get_ies_channel_number(const u8 *, size_t, enum nl80211_band);
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 8, 0)
 bool cfg80211_ssid_eq(struct cfg80211_ssid *, struct cfg80211_ssid *);
+#endif
 int regulatory_hint(struct wiphy *, const char *);
 
 #endif /* _RTW88_COMPAT_MAC80211_H */

@@ -94,6 +94,7 @@ DRIVER_CFLAGS := \
 
 # C++ flags for kext wrapper files (-fapple-kext only for C++)
 KEXT_CXXFLAGS := \
+    -I$(COMPAT_DIR) \
     $(KEXT_FLAGS) \
     -fapple-kext \
     $(COMPAT_FLAGS) \
@@ -336,9 +337,9 @@ clean:
 #   AirportRTW88.hpp  AirportRTW88.cpp
 #   AirportRTW88Interface.hpp  AirportRTW88Interface.cpp
 
-AIRPORT_KEXT_SKEL := $(PROJ_ROOT)/AirPort_RTW88.kext
-AIRPORT_OUT_KEXT  := $(OUT_DIR)/AirPort_RTW88.kext
-AIRPORT_OUT_BIN   := $(AIRPORT_OUT_KEXT)/Contents/MacOS/AirPort_RTW88
+AIRPORT_PLIST     := $(PROJ_ROOT)/Real88WiFi.plist
+AIRPORT_OUT_KEXT  := $(OUT_DIR)/Real88WiFi.kext
+AIRPORT_OUT_BIN   := $(AIRPORT_OUT_KEXT)/Contents/MacOS/Real88WiFi
 
 AIRPORT_KEXT_SRCS := \
     $(KEXT_SRC)/RTW88IEEE80211.cpp \
@@ -359,15 +360,16 @@ AIRPORT_LDFLAGS := \
     $(MKSDK)/Library/x86_64/libkmod.a \
     -Xlinker -undefined -Xlinker dynamic_lookup
 
-.PHONY: airport
+.PHONY: airport real88wifi
+real88wifi: airport
 airport: $(AIRPORT_OUT_BIN)
 
-$(AIRPORT_OUT_BIN): $(AIRPORT_ALL_OBJS) $(AIRPORT_KEXT_SKEL)/Contents/Info.plist | $(AIRPORT_OUT_KEXT)/Contents/MacOS
+$(AIRPORT_OUT_BIN): $(AIRPORT_ALL_OBJS) $(AIRPORT_PLIST) | $(AIRPORT_OUT_KEXT)/Contents/MacOS
 	@echo "  LD   $(notdir $@)"
 	$(LD) $(AIRPORT_LDFLAGS) -o $@ $(AIRPORT_ALL_OBJS)
-	@echo "  SYNC $(AIRPORT_OUT_KEXT)"
-	rsync -a --exclude='MacOS' $(AIRPORT_KEXT_SKEL)/ $(AIRPORT_OUT_KEXT)/
-	@echo "  OK   build/out/AirPort_RTW88.kext"
+	cp $(AIRPORT_PLIST) $(AIRPORT_OUT_KEXT)/Contents/Info.plist
+	@codesign --force --sign - $(AIRPORT_OUT_KEXT) 2>/dev/null || true
+	@echo "  OK   build/out/Real88WiFi.kext"
 
 $(BUILD_DIR)/airport/%.o: $(KEXT_SRC)/%.cpp | $(BUILD_DIR)/airport
 	@echo "  CXX  $(notdir $<)"

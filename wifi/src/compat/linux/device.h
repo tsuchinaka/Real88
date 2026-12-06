@@ -3,6 +3,7 @@
 #define _RTW88_COMPAT_DEVICE_H
 
 #include "types.h"
+#include "version.h"
 
 struct device {
     const char *name;
@@ -39,8 +40,17 @@ static inline void *devm_kzalloc(struct device *dev, size_t size, gfp_t flags)
 
 /* devm_kmemdup / devm_kmemdup_array — managed copies, implemented in rtw88_compat.c */
 void *devm_kmemdup(struct device *dev, const void *src, size_t len, gfp_t gfp);
+#if LINUX_VERSION_CODE >= KERNEL_VERSION(6, 12, 0)
 void *devm_kmemdup_array(struct device *dev, const void *src, size_t n,
                           size_t size, gfp_t gfp);
+#endif
+
+static inline int device_get_mac_address(struct device *dev, void *addr)
+{
+    (void)dev;
+    (void)addr;
+    return -1;
+}
 
 /* dev_get_drvdata / dev_set_drvdata */
 static inline void *dev_get_drvdata(const struct device *dev) { return dev ? dev->kext_dev : NULL; }

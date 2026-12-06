@@ -171,6 +171,8 @@ typedef struct __attribute__((packed))
 #define HCI_OP_SET_EVENT_MASK               0x0c01
 #define HCI_OP_RESET                        0x0c03
 #define HCI_OP_SET_EVENT_FLT                0x0c05
+#define HCI_OP_LE_READ_LOCAL_FEATURES       0x2003
+#define HCI_OP_LE_READ_NUM_ADV_SETS         0x203b
 
 /* Command opcode pack/unpack */
 #define hci_opcode_pack(ogf, ocf)    ((__u16) ((ocf & 0x03ff)|(ogf << 10)))

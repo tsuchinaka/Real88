@@ -2,7 +2,7 @@ from pathlib import Path
 root = Path(__file__).resolve().parents[1]
 hpp = (root/'src/kext/AirportRTW88.hpp').read_text()
 cpp = (root/'src/kext/AirportRTW88.cpp').read_text()
-plist = (root/'AirPort_RTW88.kext/Contents/Info.plist').read_text()
+plist = (root/'Real88WiFi.plist').read_text()
 checks = {
     'IO80211 workloop override': 'bool     createWorkLoop() override;' in hpp and 'IO80211WorkLoop::workLoop()' in cpp,
     'controller getWorkLoop override': 'IOWorkLoop *getWorkLoop() const override;' in hpp,

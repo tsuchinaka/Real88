@@ -12,6 +12,7 @@ extern "C" boolean_t preemption_enabled(void);
 
 extern "C" void rtw88_trigger_interrupt(void);  /* esta si es la unica con extern "C" real, ver RTW88PCIDevice.cpp */  /* struct RTW88StateResult vive aca */
 #include <IOKit/network/IOOutputQueue.h>  /* kIOReturnOutputDropped */
+#include <pexpert/pexpert.h>
 
 #define super IO80211Controller
 
@@ -118,7 +119,12 @@ bool AirportRTW88::start(IOService *provider)
     _ieee80211->setEventDelegate(this);
     _ieee80211->setRxDelegate(this);
 
-    rtw88_force_wifi_only();
+    int coexArg = 0;
+    if (!PE_parse_boot_argn("-real88coex", &coexArg, sizeof(coexArg))) {
+        rtw88_force_wifi_only();
+    } else {
+        IOLog("Real88WiFi: -real88coex set, keeping BT coexistence active\n");
+    }
 
     IOReturn probeRet = _ieee80211->start();
     if (probeRet != kIOReturnSuccess) {
@@ -794,7 +800,7 @@ SInt32 AirportRTW88::apple80211Request(unsigned int request_type,
         if (isSet) return kIOReturnUnsupported;
         auto *d = static_cast<apple80211_version_data *>(data);
         bzero(d, sizeof(*d)); d->version = APPLE80211_VERSION;
-        const char *v = request_number == APPLE80211_IOC_DRIVER_VERSION ? "AirPort_RTW88 1.0.1" : "RTL8822BE";
+        const char *v = request_number == APPLE80211_IOC_DRIVER_VERSION ? "Real88WiFi 0.1.0" : "RTL8822CE";
         d->string_len = (uint16_t)strlcpy(d->string, v, sizeof(d->string));
         return kIOReturnSuccess;
     }

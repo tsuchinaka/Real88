@@ -6,7 +6,10 @@ hpp = (root / "src/kext/AirportRTW88.hpp").read_text()
 ieh = (root / "src/kext/RTW88IEEE80211.hpp").read_text()
 iec = (root / "src/kext/RTW88IEEE80211.cpp").read_text()
 
+awdl = (root / "src/kext/AirportRTW88AWDL.cpp").read_text()
+
 assert "case APPLE80211_IOC_CURRENT_NETWORK:" in cpp
+assert "case APPLE80211_IOC_CURRENT_NETWORK:" in awdl
 assert "handleCURRENT_NETWORK(static_cast<apple80211_scan_result *>(data))" in cpp
 assert "fillScanResultFromBSS(current, out, true)" in cpp
 assert "fillScanResultFromBSS(b, &_scanResult, false)" in cpp

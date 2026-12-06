@@ -1,11 +1,11 @@
-# RealtekBluetoothFirmware — build with Xcode Command Line Tools
+# Real88BT — unified Realtek BT firmware loader + warm-boot unstick + LE probe
 SDKROOT := $(shell xcrun --sdk macosx --show-sdk-path)
 CXX     := $(shell xcrun --find clang++)
 CC      := $(shell xcrun --find clang)
 
-KEXT    = RealtekBluetoothFirmware.kext
+KEXT    = Real88BT.kext
 BUNDLE  = $(KEXT)/Contents
-BINARY  = $(BUNDLE)/MacOS/RealtekBluetoothFirmware
+BINARY  = $(BUNDLE)/MacOS/Real88BT
 SRCDIR  = RealtekBluetoothFirmware
 
 SRCS    = $(SRCDIR)/RealtekBluetoothFirmware.cpp \

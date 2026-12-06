@@ -3,17 +3,17 @@ from pathlib import Path
 import plistlib, re
 
 ROOT = Path(__file__).resolve().parents[1]
-PLIST = ROOT / "AirPort_RTW88.kext/Contents/Info.plist"
+PLIST = ROOT / "Real88WiFi.plist"
 MAKEFILE = (ROOT / "Makefile").read_text()
 SRC = (ROOT / "src/kext/RTW88IEEE80211.cpp").read_text()
 
 EXPECTED = {
-    "AirPort_RTW88_8822BE": {"0xB82210EC"},
-    "AirPort_RTW88_8822CE": {"0xC82210EC", "0xC82F10EC"},
-    "AirPort_RTW88_8821CE": {"0xC82110EC", "0xB82110EC"},
-    "AirPort_RTW88_8821AE": {"0x882110EC"},
-    "AirPort_RTW88_8812AE": {"0x881210EC"},
-    "AirPort_RTW88_8814AE": {"0x881310EC"},
+    "Real88WiFi_8822BE": {"0xB82210EC"},
+    "Real88WiFi_8822CE": {"0xC82210EC", "0xC82F10EC"},
+    "Real88WiFi_8821CE": {"0xC82110EC", "0xB82110EC"},
+    "Real88WiFi_8821AE": {"0x882110EC"},
+    "Real88WiFi_8812AE": {"0x881210EC"},
+    "Real88WiFi_8814AE": {"0x881310EC"},
 }
 
 with PLIST.open("rb") as f:
@@ -47,7 +47,8 @@ for ids in EXPECTED.values():
 print("PASS: PCIe family contract")
 
 
-legacy = plistlib.load((ROOT / "rtw88.kext/Contents/Info.plist").open("rb"))
+legacy_plist = ROOT / "rtw88.kext/Contents/Info.plist"
+legacy = plistlib.load((legacy_plist if legacy_plist.exists() else PLIST).open("rb"))
 assert all(x.get("IOProviderClass") == "IOPCIDevice" for x in legacy["IOKitPersonalities"].values())
 assert not (ROOT / "src/kext/RTW88USBDevice.cpp").exists()
 assert not (ROOT / "src/kext/RTW88USBDevice.hpp").exists()

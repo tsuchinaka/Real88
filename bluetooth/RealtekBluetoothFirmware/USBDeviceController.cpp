@@ -223,11 +223,14 @@ interruptHandler(void *owner, void *parameter, IOReturn status, uint32_t bytesTr
             XYLog("%s status: %s (%d) len: %d\n", __FUNCTION__, controller->stringFromReturn(status), status, bytesTransferred);
             break;
     }
-    
+
     InterruptResp *resp = (InterruptResp *)parameter;
+    IOLockLock(controller->_hciLock);
     resp->status = status;
     resp->dataLen = bytesTransferred;
+    resp->done = true;
     IOLockWakeup(controller->_hciLock, controller, true);
+    IOLockUnlock(controller->_hciLock);
 }
 
 IOReturn USBDeviceController::
@@ -236,26 +239,38 @@ interruptPipeRead(void *buf, uint32_t buf_size, uint32_t *size, uint32_t timeout
     AbsoluteTime deadline;
     IOUSBHostCompletion comple;
     InterruptResp interrupResp;
-    
+
     clock_interval_to_deadline(timeout, kMillisecondScale, reinterpret_cast<uint64_t*> (&deadline));
     memset(&interrupResp, 0, sizeof(interrupResp));
+    interrupResp.done = false;
     comple.action = interruptHandler;
     comple.owner = this;
     comple.parameter = &interrupResp;
-    
+
     IOReturn ret = m_pInterruptReadPipe->io(mReadBuffer, (uint32_t)mReadBuffer->getLength(), &comple, 0);
     if (ret == kIOUSBPipeStalled) {
         m_pInterruptReadPipe->clearStall(true);
         ret = m_pInterruptReadPipe->io(mReadBuffer, (uint32_t)mReadBuffer->getLength(), &comple, 0);
     }
-    
+
     if (ret == kIOReturnSuccess) {
         IOLockLock(_hciLock);
-        if (IOLockSleepDeadline(_hciLock, this, deadline, THREAD_INTERRUPTIBLE) != THREAD_AWAKENED) {
+        while (!interrupResp.done) {
+            if (IOLockSleepDeadline(_hciLock, this, deadline, THREAD_INTERRUPTIBLE) != THREAD_AWAKENED) {
+                break;
+            }
+        }
+        if (!interrupResp.done) {
             IOLockUnlock(_hciLock);
             m_pInterruptReadPipe->abort();
             XYLog("%s Timeout\n", __FUNCTION__);
             return kIOReturnTimeout;
+        }
+        if (interrupResp.status != kIOReturnSuccess) {
+            const IOReturn err = interrupResp.status;
+            IOLockUnlock(_hciLock);
+            XYLog("%s IO error: %s (%d)\n", __FUNCTION__, stringFromReturn(err), err);
+            return err;
         }
         if (interrupResp.dataLen <= 0) {
             IOLockUnlock(_hciLock);
@@ -274,6 +289,38 @@ interruptPipeRead(void *buf, uint32_t buf_size, uint32_t *size, uint32_t timeout
         IOLockUnlock(_hciLock);
     } else {
         XYLog("%s failed: %s %d\n", __FUNCTION__, stringFromReturn(ret), ret);
+    }
+    return ret;
+}
+
+IOReturn USBDeviceController::
+sendEP0HCIRequest(IOUSBHostDevice *dev, const HciCommandHdr *cmd, uint32_t timeout, IOService *forClient)
+{
+    if (!dev || !cmd) {
+        return kIOReturnBadArgument;
+    }
+    const size_t totalLen = HCI_COMMAND_HDR_SIZE + cmd->len;
+    uint8_t buf[HCI_COMMAND_HDR_SIZE + 255];
+    if (totalLen > sizeof(buf)) {
+        return kIOReturnBadArgument;
+    }
+    memcpy(buf, cmd, totalLen);
+
+    IOService *client = forClient ? forClient : static_cast<IOService *>(dev);
+    const bool opened = dev->open(client);
+
+    StandardUSB::DeviceRequest request =
+    {
+        .bmRequestType = makeDeviceRequestbmRequestType(kRequestDirectionOut, kRequestTypeClass, kRequestRecipientDevice),
+        .bRequest = 0,
+        .wValue = 0,
+        .wIndex = 0,
+        .wLength = static_cast<uint16_t>(totalLen)
+    };
+    uint32_t actualLength = 0;
+    IOReturn ret = dev->deviceRequest(client, request, buf, actualLength, timeout);
+    if (opened) {
+        dev->close(client);
     }
     return ret;
 }
@@ -320,6 +367,7 @@ bulkWrite(const void *data, uint32_t length, uint32_t timeout)
         buffer->release();
         return ret;
     }
+    buffer->release();
     return ret;
 }
 

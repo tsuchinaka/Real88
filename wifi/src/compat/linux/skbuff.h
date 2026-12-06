@@ -188,7 +188,7 @@ static inline void skb_put_data(struct sk_buff *skb, const void *data, u32 len)
     memcpy(tmp, data, len);
 }
 
-static inline u8 *skb_push(struct sk_buff *skb, u32 len)
+static inline void *skb_push(struct sk_buff *skb, u32 len)
 {
     skb->data -= len;
     skb->len  += len;

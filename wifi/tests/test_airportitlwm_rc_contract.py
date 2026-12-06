@@ -2,7 +2,7 @@ from pathlib import Path
 root=Path(__file__).resolve().parents[1]
 main=(root/'src/kext/AirportRTW88.cpp').read_text()
 awdl=(root/'src/kext/AirportRTW88AWDL.cpp').read_text()
-sdk=(root/'MacKernelSDK/Headers/IOKit/80211/apple80211_var.h').read_text()
+sdk=(root/'src/compat/IOKit/80211/apple80211_var.h').read_text()
 for token in [
     'capabilities[2] = 0xFF',
     'capabilities[3] = 0x2B',

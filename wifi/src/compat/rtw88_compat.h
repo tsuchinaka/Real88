@@ -29,6 +29,7 @@
 
 /* Pull in all compat headers in dependency order */
 #include "iokit_shim.h"
+#include "linux/version.h"
 #include "linux/types.h"
 #include "linux/device.h"
 #include "linux/bitops.h"
@@ -73,6 +74,7 @@ void rtw88_dev_printk(int level, struct device *dev, const char *fmt, ...)
 
 #define dev_err(dev, fmt, ...)  rtw88_dev_printk(KERN_ERR,   dev, fmt, ##__VA_ARGS__)
 #define dev_warn(dev, fmt, ...) rtw88_dev_printk(KERN_WARN,  dev, fmt, ##__VA_ARGS__)
+#define dev_warn_once(dev, fmt, ...) rtw88_dev_printk(KERN_WARN,  dev, fmt, ##__VA_ARGS__)
 #define dev_info(dev, fmt, ...) rtw88_dev_printk(KERN_INFO,  dev, fmt, ##__VA_ARGS__)
 #define dev_dbg(dev, fmt, ...)  rtw88_dev_printk(KERN_DEBUG, dev, fmt, ##__VA_ARGS__)
 

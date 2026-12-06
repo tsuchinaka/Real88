@@ -12,6 +12,7 @@
 //
 
 #include "BtRtl.h"
+#include "RtlFragSeq.hpp"
 #include "Log.h"
 #include <IOKit/storage/IOStorage.h>
 #include <IOKit/IOKitKeys.h>
@@ -118,11 +119,15 @@ initWithDevice(IOService *client, IOUSBHostDevice *dev)
     }
     if (!setup()) {
         XYLog("Failed to setup firmware\n");
-        // Depending on the desired behavior, you might want to fail initialization
-        // return false; 
+        return false;
     }
 
     return true;
+}
+
+void BtRtl::releaseTransport()
+{
+    OSSafeReleaseNULL(m_pUSBDeviceController);
 }
 
 void BtRtl::
@@ -720,10 +725,7 @@ downloadFirmware(OSData *firmwarePatch)
         uint32_t frag_len = (remaining < RTL_FRAG_LEN) ? remaining : RTL_FRAG_LEN;
         bool last_fragment = (frag_len == remaining);
 
-        uint8_t send_index = frag_index;
-        if (last_fragment) {
-            send_index |= 0x80; // Set the final fragment flag
-        }
+        uint8_t send_index = Real88BT::makeSendFragmentIndex(frag_index, last_fragment);
 
         hci_cmd->opcode = OSSwapHostToLittleInt16(HCI_OP_RTL_DOWNLOAD_FW);
         hci_cmd->len = 1 + frag_len; // index byte + firmware data
@@ -744,7 +746,7 @@ downloadFirmware(OSData *firmwarePatch)
             break;
         }
 
-        frag_index++;
+        frag_index = Real88BT::nextFragmentIndex(frag_index);
         remaining -= frag_len;
     }
 
@@ -838,5 +840,76 @@ bool BtRtl::resetToBootloader()
 {
     XYLog("resetToBootloader: skipped (keeping uploaded firmware active)\n");
     return true;
+}
+
+bool BtRtl::dropFirmwareAndReset()
+{
+    if (!m_pUSBDeviceController) return false;
+    HciCommandHdr cmd {};
+    uint8_t resp[CMD_BUF_MAX_SIZE] {};
+    uint32_t respSize = 0;
+
+    cmd.opcode = OSSwapHostToLittleInt16(HCI_OP_RTL_DROP_FW);
+    cmd.len = 0;
+    const bool dropOk = rtlSendHCISync(&cmd, resp, sizeof(resp), &respSize, 500);
+
+    cmd.opcode = OSSwapHostToLittleInt16(HCI_OP_RESET);
+    cmd.len = 0;
+    respSize = 0;
+    const bool rstOk = rtlSendHCISync(&cmd, resp, sizeof(resp), &respSize, 1000);
+    XYLog("Real88BT: dropFirmwareAndReset drop_fw=%d hci_reset=%d\n", dropOk, rstOk);
+    IOSleep(100);
+    return dropOk || rstOk;
+}
+
+bool BtRtl::sendEP0DropFirmwareAndReset(IOUSBHostDevice *dev, IOService *forClient)
+{
+    if (!dev) return false;
+    HciCommandHdr cmd {};
+    cmd.opcode = OSSwapHostToLittleInt16(HCI_OP_RTL_DROP_FW);
+    cmd.len = 0;
+    const IOReturn dropRet = USBDeviceController::sendEP0HCIRequest(dev, &cmd, 500, forClient);
+    IOSleep(25);
+    cmd.opcode = OSSwapHostToLittleInt16(HCI_OP_RESET);
+    cmd.len = 0;
+    const IOReturn rstRet = USBDeviceController::sendEP0HCIRequest(dev, &cmd, 500, forClient);
+    XYLog("Real88BT: EP0 shutdown drop_fw=0x%08x hci_reset=0x%08x\n", dropRet, rstRet);
+    return dropRet == kIOReturnSuccess || rstRet == kIOReturnSuccess;
+}
+
+bool BtRtl::probeLeCapabilities(uint64_t &outLeFeatures, uint8_t &outMaxAdvSets)
+{
+    outLeFeatures = 0;
+    outMaxAdvSets = 0;
+    if (!m_pUSBDeviceController) return false;
+
+    HciCommandHdr cmd {};
+    uint8_t resp[CMD_BUF_MAX_SIZE] {};
+    uint32_t size = 0;
+
+    cmd.opcode = OSSwapHostToLittleInt16(HCI_OP_LE_READ_LOCAL_FEATURES);
+    cmd.len = 0;
+    if (rtlSendHCISync(&cmd, resp, sizeof(resp), &size, 1000) &&
+        size >= sizeof(HciResponse) + 9U &&
+        reinterpret_cast<const HciResponse *>(resp)->evt.evt == HCI_EV_CMD_COMPLETE &&
+        resp[sizeof(HciResponse)] == 0x00U) {
+        memcpy(&outLeFeatures, resp + sizeof(HciResponse) + 1U, sizeof(outLeFeatures));
+        outLeFeatures = OSSwapLittleToHostInt64(outLeFeatures);
+    }
+
+    size = 0;
+    memset(resp, 0, sizeof(resp));
+    cmd.opcode = OSSwapHostToLittleInt16(HCI_OP_LE_READ_NUM_ADV_SETS);
+    cmd.len = 0;
+    if (rtlSendHCISync(&cmd, resp, sizeof(resp), &size, 1000) &&
+        size >= sizeof(HciResponse) + 2U &&
+        reinterpret_cast<const HciResponse *>(resp)->evt.evt == HCI_EV_CMD_COMPLETE &&
+        resp[sizeof(HciResponse)] == 0x00U) {
+        outMaxAdvSets = resp[sizeof(HciResponse) + 1U];
+    }
+
+    XYLog("Real88BT: LE features=0x%016llx maxAdvSets=%u (extAdv=%u)\n",
+          outLeFeatures, outMaxAdvSets, (unsigned)((outLeFeatures >> 12) & 1ULL));
+    return outLeFeatures != 0ULL;
 }
 

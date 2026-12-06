@@ -559,7 +559,8 @@ bool RTW88IEEE80211::init(RTW88RxDelegate *delegate, struct pci_dev *pci)
     _pcidev = pci;
     _lock    = IOLockAlloc();
     _bssLock = IOLockAlloc();
-    if (!_lock || !_bssLock) return false;
+    _awdlWindowLock = IOLockAlloc();
+    if (!_lock || !_bssLock || !_awdlWindowLock) return false;
     _connectTC = thread_call_allocate((thread_call_func_t)RTW88IEEE80211::connectTCFn,
                                        (thread_call_param_t)this);
     _manualScanTC = thread_call_allocate((thread_call_func_t)RTW88IEEE80211::manualScanTCFn,
@@ -606,7 +607,8 @@ bool RTW88IEEE80211::init(RTW88PCIDevice *dev, struct pci_dev *pci)
 
     _lock    = IOLockAlloc();
     _bssLock = IOLockAlloc();
-    if (!_lock || !_bssLock) return false;
+    _awdlWindowLock = IOLockAlloc();
+    if (!_lock || !_bssLock || !_awdlWindowLock) return false;
 
     _connectTC = thread_call_allocate((thread_call_func_t)RTW88IEEE80211::connectTCFn,
                                        (thread_call_param_t)this);
@@ -676,6 +678,7 @@ void RTW88IEEE80211::free()
     if (_gate)   { if (_wl) _wl->removeEventSource(_gate); _gate->release(); _gate = nullptr; }
     if (_wl)     { _wl->release();   _wl = nullptr; }
     if (_lock)   { IOLockFree(_lock);    _lock = nullptr; }
+    if (_awdlWindowLock) { IOLockFree(_awdlWindowLock); _awdlWindowLock = nullptr; }
     if (_bssLock){ IOLockFree(_bssLock); _bssLock = nullptr; }
 
     /* Free BSS list */
@@ -985,6 +988,29 @@ IOReturn RTW88IEEE80211::setReceiveMulticast(bool active)
     return kIOReturnSuccess;
 }
 
+IOReturn RTW88IEEE80211::powerOn()
+{
+    IOLog("rtw88: IEEE80211 powerOn\n");
+    if (_powered) return kIOReturnSuccess;
+    if (!_hw || !_hw->ops || !_hw->ops->start) return kIOReturnNotReady;
+    int ret = _hw->ops->start(_hw);
+    if (ret) {
+        IOLog("rtw88: rtw_core_start failed: %d\n", ret);
+        return kIOReturnError;
+    }
+    _powered = true;
+    return setReceiveMulticast(_receiveMulticast);
+}
+
+void RTW88IEEE80211::powerOff()
+{
+    IOLog("rtw88: IEEE80211 powerOff\n");
+    if (!_powered) return;
+    if (_hw && _hw->ops && _hw->ops->stop)
+        _hw->ops->stop(_hw, false);
+    _powered = false;
+}
+
 IOReturn RTW88IEEE80211::setAWDLReceiveMode(bool active)
 {
     if (!_hw || !_hw->ops || !_hw->ops->configure_filter)
@@ -1007,38 +1033,77 @@ IOReturn RTW88IEEE80211::setAWDLReceiveMode(bool active)
     return kIOReturnSuccess;
 }
 
+struct ieee80211_channel *RTW88IEEE80211::findBandChannel(uint16_t channel) const
+{
+    if (!_hw || !_hw->wiphy || channel == 0)
+        return nullptr;
+    for (int b = 0; b < NL80211_NUM_BANDS; ++b) {
+        struct ieee80211_supported_band *band = _hw->wiphy->bands[b];
+        if (!band) continue;
+        for (int i = 0; i < band->n_channels; ++i) {
+            if (band->channels[i].hw_value == channel &&
+                !(band->channels[i].flags & IEEE80211_CHAN_DISABLED)) {
+                band->channels[i].band = band->band;
+                return &band->channels[i];
+            }
+        }
+    }
+    return nullptr;
+}
+
+bool RTW88IEEE80211::enterAwdlOffChannelWindow()
+{
+    if (_state != RTW88_STATE_CONNECTED || !_powered || !_hw || !_vif ||
+        _awdlChannel == 0 || _targetBSS.channel == 0 ||
+        _targetBSS.channel == _awdlChannel || ml_at_interrupt_context())
+        return false;
+
+    struct ieee80211_channel *target = findBandChannel(_awdlChannel);
+    if (!target)
+        return false;
+
+    if (_awdlWindowLock)
+        IOLockLock(_awdlWindowLock);
+
+    txNullFunc(true);
+    IOSleep(3);
+    _hw->conf.chandef.chan = target;
+    _hw->conf.chandef.width = NL80211_CHAN_WIDTH_20_NOHT;
+    _hw->conf.chandef.center_freq1 = target->center_freq;
+    rtw88_awdl_switch_channel(_hw);
+    return true;
+}
+
+void RTW88IEEE80211::leaveAwdlOffChannelWindow()
+{
+    IOSleep(8);
+    if (_hw && _vif && _state == RTW88_STATE_CONNECTED) {
+        if (struct ieee80211_channel *chan = findBandChannel(_targetBSS.channel)) {
+            setConnectedChandef(chan);
+            rtw88_restore_connected_hw(_hw, _vif, _targetBSS.bssid);
+        }
+        txNullFunc(false);
+    }
+    if (_awdlWindowLock)
+        IOLockUnlock(_awdlWindowLock);
+}
+
 IOReturn RTW88IEEE80211::setAWDLChannel(uint16_t channel)
 {
     if (!_powered || !_hw || !_hw->wiphy || channel == 0)
         return kIOReturnNotReady;
 
     /* Remember the channel even when an associated STA temporarily prevents
-     * switching. This also lets an idle scan restore the AWDL home channel. */
+     * permanent switching; bounded off-channel windows handle connected AWDL TX. */
     _awdlChannel = channel;
 
-    /* A single RTL8822B PHY cannot stay on two channels at once. Never move
-     * an associated STA permanently just because AWDL changed its master
-     * channel; the future timeslicer owns that case. Unassociated AWDL can
-     * safely own the radio and is enough for a real AirDrop-only session. */
     if (_state == RTW88_STATE_CONNECTED ||
         (_state == RTW88_STATE_SCANNING && _scanReturnState == RTW88_STATE_CONNECTED) ||
         _state == RTW88_STATE_AUTHENTICATING || _state == RTW88_STATE_ASSOCIATING ||
         _state == RTW88_STATE_HANDSHAKING)
         return kIOReturnBusy;
 
-    struct ieee80211_channel *target = nullptr;
-    for (int b = 0; b < NL80211_NUM_BANDS && !target; ++b) {
-        struct ieee80211_supported_band *band = _hw->wiphy->bands[b];
-        if (!band) continue;
-        for (int i = 0; i < band->n_channels; ++i) {
-            if (band->channels[i].hw_value == channel &&
-                !(band->channels[i].flags & IEEE80211_CHAN_DISABLED)) {
-                target = &band->channels[i];
-                target->band = band->band;
-                break;
-            }
-        }
-    }
+    struct ieee80211_channel *target = findBandChannel(channel);
     if (!target)
         return kIOReturnUnsupported;
 
@@ -1048,31 +1113,6 @@ IOReturn RTW88IEEE80211::setAWDLChannel(uint16_t channel)
     rtw88_awdl_switch_channel(_hw);
     IOLog("rtw88: AWDL radio channel=%u freq=%u\n", channel, target->center_freq);
     return kIOReturnSuccess;
-}
-
-
-
-IOReturn RTW88IEEE80211::powerOn()
-{
-    IOLog("rtw88: IEEE80211 powerOn\n");
-    if (_powered) return kIOReturnSuccess;
-    if (!_hw || !_hw->ops || !_hw->ops->start) return kIOReturnNotReady;
-    int ret = _hw->ops->start(_hw);
-    if (ret) {
-        IOLog("rtw88: rtw_core_start failed: %d\n", ret);
-        return kIOReturnError;
-    }
-    _powered = true;
-    return setReceiveMulticast(_receiveMulticast);
-}
-
-void RTW88IEEE80211::powerOff()
-{
-    IOLog("rtw88: IEEE80211 powerOff\n");
-    if (!_powered) return;
-    if (_hw && _hw->ops && _hw->ops->stop)
-        _hw->ops->stop(_hw, false);
-    _powered = false;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1888,19 +1928,7 @@ void RTW88IEEE80211::restoreConnectedChannel()
     if (_scanReturnState != RTW88_STATE_CONNECTED || !_hw || !_vif)
         return;
 
-    struct ieee80211_channel *chan = nullptr;
-    for (int b = 0; b < NL80211_NUM_BANDS && !chan; b++) {
-        struct ieee80211_supported_band *band =
-            (_hw->wiphy) ? _hw->wiphy->bands[b] : nullptr;
-        if (!band) continue;
-        for (int j = 0; j < band->n_channels; j++) {
-            if (band->channels[j].hw_value == _targetBSS.channel) {
-                chan = &band->channels[j];
-                chan->band = band->band;
-                break;
-            }
-        }
-    }
+    struct ieee80211_channel *chan = findBandChannel(_targetBSS.channel);
 
     if (chan) {
         setConnectedChandef(chan);
@@ -2956,7 +2984,14 @@ bool RTW88IEEE80211::txRawManagementFrame(const uint8_t *frame, uint32_t len)
     if ((fc & 0x000c) != 0x0000)
         return false;
 
-    return txMgmtFrame(frame, len);
+    static const uint8_t kAwdlBssid[6] = {0x00, 0x25, 0x00, 0xff, 0x94, 0x73};
+    const bool isAwdlAction = len >= 28 && (fc & 0x00fcU) == 0x00d0U &&
+                              memcmp(frame + 16, kAwdlBssid, sizeof(kAwdlBssid)) == 0;
+    const bool switched = isAwdlAction && enterAwdlOffChannelWindow();
+    const bool ok = txMgmtFrame(frame, len);
+    if (switched)
+        leaveAwdlOffChannelWindow();
+    return ok;
 }
 
 bool RTW88IEEE80211::txMgmtFrame(const uint8_t *frame, uint32_t len)
@@ -3282,6 +3317,7 @@ bool RTW88IEEE80211::txAWDLDataFrame(mbuf_t m)
     skb->priority = 0;
     skb->protocol = cpu_to_be16(ethertype);
 
+    const bool switched = enterAwdlOffChannelWindow();
     struct ieee80211_tx_info *info = IEEE80211_SKB_CB(skb);
     memset(info, 0, sizeof(*info));
     info->flags = IEEE80211_TX_CTL_FIRST_FRAGMENT;
@@ -3293,6 +3329,8 @@ bool RTW88IEEE80211::txAWDLDataFrame(mbuf_t m)
 
     struct ieee80211_tx_control ctrl = { .sta = nullptr };
     _hw->ops->tx(_hw, &ctrl, skb);
+    if (switched)
+        leaveAwdlOffChannelWindow();
     mbuf_freem(m);
     return true;
 }
