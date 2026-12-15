@@ -8,7 +8,7 @@
 - OpenCore dependencies: Lilu 1.7.2, BlueToolFixup 2.8.1 (macOS 26-compatible build; kept external, not bundled).
 - Verified live:
   - Native Wi-Fi front end (Real88FrontEnd=native) with macOS Wi-Fi menu; WPA2 join, DHCP lease, default route, and internet access.
-  - Warm reboot without a full power-off: boot-time radio reset completes before USB enumeration; Real88BT loader reports Real88BTState=ready, Real88BTFwName=rtl8822cu_fw.bin, Real88BTLmpSubver=34850, Real88BTProjectId=13, Real88BTDownloadLastIndex=20.
+  - Warm reboot without a full power-off: boot-time radio reset completes before USB enumeration; Real88BT loader reports Real88BTState=ready, Real88BTFwName=rtl8822cu_fw.bin, Real88BTLmpSubver=34850, Real88BTProjectId=13, Real88BTDownloadLastIndex=20, Real88BTBootResetPinBefore=1, Real88BTBootResetPinLow=0, Real88BTBootResetPinAfter=1.
   - Patched Bluetooth firmware v55650 c11110 running (not ROM fallback v34850 c12); controller State On, chipset THIRD_PARTY_DONGLE.
   - Bluetooth Classic discovery and pairing with a JBL Grip speaker; A2DP streaming active and speaker selected as default audio output.
   - Wi-Fi remained connected and active while Bluetooth Classic audio was streaming (Wi-Fi/Bluetooth coexistence active).
@@ -39,7 +39,9 @@ After a warm reboot where Bluetooth had been active, the RTL8822CE USB Bluetooth
 
     \_SB.BTRK(0)  -> wait 200 ms -> \_SB.BTRK(1)
 
-It runs once before xHCI enumerates HS10 (around 1.5-2.1 s after boot on the tested machine). It does not issue a late retry after USB enumeration starts, because resetting during firmware download aborts it and leaves the controller in ROM fallback. Diagnostics are published on the IORegistry root: Real88BTBootReset, Real88BTBootResetBTRK0/1, Real88BTBootResetReady, Real88BTBootResetStartMs/EndMs.
+It runs once before xHCI enumerates HS10 (around 1.5-5 s after boot on the tested machine), holding BT reset/disable low for 500 ms before releasing BT_EN and waiting 400 ms. It does not issue a late retry after USB enumeration starts, because resetting during firmware download aborts it and leaves the controller in ROM fallback. In addition, Real88BluetoothBoot registers a priority sleep/wake interest and performs the same BTRK(0)->BTRK(1) reset on system restart/power-off, so a controller with active Bluetooth links is quiesced and reset before a warm reboot. Diagnostics are published on the IORegistry root: Real88BTBootReset, Real88BTBootResetBTRK0/1, Real88BTBootResetPinBefore/Low/After (GBTR pin readback), Real88BTBootResetReady, Real88BTBootResetStartMs/EndMs.
+
+Observed failure mode fixed by this: after a boot where the JBL speaker was actively connected/streaming, one warm reboot still left HS10 in enumeration failure (kernel log: HS10 createDevice failed 0xe00002bc x8; port stats ConnectCount=8, AddressFailureCount=8, EnumerationFailureCount=8) even though the early BTRK pulse reported success. Resetting the radio at shutdown/restart and lengthening the low pulse prevents the wedge on the next boot.
 
 ### Wi-Fi/Bluetooth coexistence
 
@@ -93,4 +95,4 @@ The previous default forced rtw88 wifi_only mode (clearing efuse.btcoex), which 
     system_profiler SPAirPortDataType
     system_profiler SPBluetoothDataType
 
-Expected Bluetooth loader values on a healthy boot: Real88BTState=ready, Real88BTReady=Yes, Real88BTInitStage=ok, Real88BTSetupError=none, Real88BTBootReset=done, Real88BTFwName=rtl8822cu_fw.bin, Real88BTDownloadLastIndex=20.
+Expected Bluetooth loader values on a healthy boot: Real88BTState=ready, Real88BTReady=Yes, Real88BTInitStage=ok, Real88BTSetupError=none, Real88BTBootReset=done, Real88BTFwName=rtl8822cu_fw.bin, Real88BTDownloadLastIndex=20, Real88BTBootResetPinBefore=1, Real88BTBootResetPinLow=0, Real88BTBootResetPinAfter=1.

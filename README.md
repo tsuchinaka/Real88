@@ -5,7 +5,7 @@ Unified macOS **Tahoe 26.7+** driver for the Realtek **RTL8822CE** combo card (P
 Real88 provides native macOS Wi-Fi and Bluetooth support with no helper app or custom popup:
 
 - **Wi-Fi:** native IO80211Controller / IO80211InfraProtocol over Skywalk/WCL. Use the built-in **macOS Wi-Fi menu and System Settings**. The core also keeps a legacy Ethernet fallback (rtw88ctl) for unsupported ABI builds or debugging.
-- **Bluetooth:** USB firmware loader plus an early boot radio reset for deterministic warm reboots. After firmware loading, macOS own Bluetooth stack handles pairing, audio, and HID through **System Settings > Bluetooth**. Lilu.kext and BlueToolFixup.kext stay external OpenCore kexts.
+- **Bluetooth:** USB firmware loader plus early boot and shutdown/restart ACPI radio resets for deterministic warm reboots. After firmware loading, macOS own Bluetooth stack handles pairing, audio, and HID through **System Settings > Bluetooth**. Lilu.kext and BlueToolFixup.kext stay external OpenCore kexts.
 - **Wi-Fi/Bluetooth coexistence:** enabled by default. This is required for Bluetooth Classic discovery and pairing on the combo radio.
 - **Scope:** Wi-Fi STA and ordinary Bluetooth only. AirDrop, AWDL, and the old BLE extended-advertising companion are removed and unsupported.
 
@@ -17,9 +17,9 @@ A ready-to-use ad-hoc signed bundle is included in the repository at dist/Real88
 
 | Component | Binary | Size | SHA-256 |
 | --- | --- | ---: | --- |
-| Core | Contents/MacOS/Real88 | 1,942,624 B | c9edc54d1938cb3c71245e77ab1d39e2a09a9b6a97836f738df6385142e9b6dc |
+| Core | Contents/MacOS/Real88 | 1,942,624 B | 4f2be92334bc010a68934d6aec7ad6508cc270f1070d294bb35805038e0be9c6 |
 | Wi-Fi front end | Contents/PlugIns/Real88WiFiMenu.kext/Contents/MacOS/Real88WiFiMenu | 175,728 B | 7367ad0c96f26fdc0bf63e63c1cfad7d2b80ac764877f2cdc948caf3cab4cae4 |
-| Bluetooth | Contents/PlugIns/Real88Bluetooth.kext/Contents/MacOS/Real88Bluetooth | 1,052,736 B | 6b94606c30b83a70cbb1c3f65164dbd8702388348df0a068263000eb559200f9 |
+| Bluetooth | Contents/PlugIns/Real88Bluetooth.kext/Contents/MacOS/Real88Bluetooth | 1,053,120 B | 5509df300ef38d1d2b4714b82099a663a1730e4791e34fd8984e8da0f57c5fef |
 
 The bundle targets x86_64 and macOS Tahoe 26.7+ (OpenCore kernel range 25.6.0-25.99.99). It is ad-hoc signed for OpenCore kext injection; it is not Developer ID signed for installation into /System/Library/Extensions.
 

@@ -13,6 +13,7 @@
 #include <IOKit/IORegistryEntry.h>
 #include <IOKit/acpi/IOACPITypes.h>
 #include <IOKit/acpi/IOACPIPlatformDevice.h>
+#include <IOKit/pwr_mgt/RootDomain.h>
 #include <libkern/c++/OSNumber.h>
 #include <kern/thread.h>
 #include <kern/clock.h>
@@ -98,6 +99,49 @@ bool Real88BluetoothBoot::isBTReady()
     return OSDynamicCast(OSBoolean, root->getProperty("Real88BTReady")) == kOSBooleanTrue;
 }
 
+bool Real88BluetoothBoot::readGBTR(IOACPIPlatformDevice *sb, uint32_t *out)
+{
+    if (!sb || !out) return false;
+    *out = 0;
+    OSObject *result = nullptr;
+    IOReturn ret = sb->IOACPIPlatformDevice::evaluateObject("GBTR", &result, nullptr, 0, 0);
+    bool ok = false;
+    if (ret == kIOReturnSuccess && result) {
+        if (auto *num = OSDynamicCast(OSNumber, result)) {
+            *out = num->unsigned32BitValue();
+            ok = true;
+        }
+    }
+    if (result) result->release();
+    return ok;
+}
+
+IOReturn Real88BluetoothBoot::shutdownHandler(void *target, void *refCon, UInt32 messageType,
+                                              IOService *provider, void *messageArgument, vm_size_t argSize)
+{
+    if (messageType != kIOMessageSystemWillRestart &&
+        messageType != kIOMessageSystemWillPowerOff) {
+        return kIOReturnSuccess;
+    }
+
+    IOACPIPlatformDevice *sb = copySB();
+    if (!sb) return kIOReturnSuccess;
+
+    uint32_t pinBefore = 0, pinAfter = 0;
+    IOReturn r0 = kIOReturnError, r1 = kIOReturnError;
+    readGBTR(sb, &pinBefore);
+    evaluateBTRK(sb, 0, &r0);
+    IOSleep(250);
+    evaluateBTRK(sb, 1, &r1);
+    IOSleep(150);
+    readGBTR(sb, &pinAfter);
+    XYLog("Real88BT: shutdown reset (%s) BTRK(0)=0x%08x BTRK(1)=0x%08x pin=%u->%u\n",
+          messageType == kIOMessageSystemWillRestart ? "restart" : "poweroff",
+          r0, r1, pinBefore, pinAfter);
+    sb->release();
+    return kIOReturnSuccess;
+}
+
 void Real88BluetoothBoot::resetThread(void *param, wait_result_t)
 {
     auto *self = OSDynamicCast(Real88BluetoothBoot, static_cast<OSObject *>(param));
@@ -130,15 +174,24 @@ void Real88BluetoothBoot::resetThread(void *param, wait_result_t)
 
     auto doReset = [&](bool retry) {
         IOReturn r0 = kIOReturnError, r1 = kIOReturnError;
+        uint32_t pinBefore = 0, pinLow = 0, pinAfter = 0;
+        readGBTR(sb, &pinBefore);
         evaluateBTRK(sb, 0, &r0);
-        IOSleep(200);
+        // Hold BT disabled/reset longer than the original 200 ms so a running
+        // controller with active links fully resets before BT_EN is released.
+        IOSleep(500);
+        readGBTR(sb, &pinLow);
         evaluateBTRK(sb, 1, &r1);
-        IOSleep(300);
-        XYLog("Real88BT: boot reset %s BTRK(0)=0x%08x BTRK(1)=0x%08x\n",
-              retry ? "retry" : "initial", r0, r1);
+        IOSleep(400);
+        readGBTR(sb, &pinAfter);
+        XYLog("Real88BT: boot reset %s BTRK(0)=0x%08x BTRK(1)=0x%08x pin=%u->%u->%u\n",
+              retry ? "retry" : "initial", r0, r1, pinBefore, pinLow, pinAfter);
         if (root) {
             root->setProperty(retry ? "Real88BTBootResetRetryBTRK0" : "Real88BTBootResetBTRK0", (uint32_t)r0, 32);
             root->setProperty(retry ? "Real88BTBootResetRetryBTRK1" : "Real88BTBootResetBTRK1", (uint32_t)r1, 32);
+            root->setProperty("Real88BTBootResetPinBefore", pinBefore, 32);
+            root->setProperty("Real88BTBootResetPinLow", pinLow, 32);
+            root->setProperty("Real88BTBootResetPinAfter", pinAfter, 32);
         }
         return r0 == kIOReturnSuccess && r1 == kIOReturnSuccess;
     };
@@ -180,6 +233,7 @@ void Real88BluetoothBoot::resetThread(void *param, wait_result_t)
 
 bool Real88BluetoothBoot::start(IOService *provider)
 {
+    m_pmNotifier = nullptr;
     if (!super::start(provider)) return false;
 
     int off = 0;
@@ -195,6 +249,11 @@ bool Real88BluetoothBoot::start(IOService *provider)
     if (auto *root = IORegistryEntry::getRegistryRoot())
         root->setProperty(kBootResetKey, "started");
 
+    m_pmNotifier = registerPrioritySleepWakeInterest(shutdownHandler, this, nullptr);
+    if (!m_pmNotifier) {
+        XYLog("Real88BT: failed to register shutdown reset interest\n");
+    }
+
     thread_t th = nullptr;
     kern_return_t kr = kernel_thread_start(resetThread, this, &th);
     if (kr != KERN_SUCCESS) {
@@ -205,4 +264,14 @@ bool Real88BluetoothBoot::start(IOService *provider)
     }
     thread_deallocate(th);
     return true;
+}
+
+void Real88BluetoothBoot::stop(IOService *provider)
+{
+    if (m_pmNotifier) {
+        m_pmNotifier->disable();
+        m_pmNotifier->release();
+        m_pmNotifier = nullptr;
+    }
+    super::stop(provider);
 }

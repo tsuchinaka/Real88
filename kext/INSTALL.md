@@ -76,7 +76,7 @@ ioreg -r -c Real88WiFiMenuIf -l -w0 | grep -E 'Real88Native|IO80211'
 
 # Bluetooth boot reset + loader / root properties
 ioreg -d 1 -l -w0 | grep -E 'Real88BT'
-# Expect Real88BTBootReset=done, Real88BTBootResetBTRK0=0, Real88BTBootResetBTRK1=0, Real88BTBootResetReady=true, Real88BTState=ready
+# Expect Real88BTBootReset=done, Real88BTBootResetBTRK0=0, Real88BTBootResetBTRK1=0, Real88BTBootResetPinBefore=1, Real88BTBootResetPinLow=0, Real88BTBootResetPinAfter=1, Real88BTBootResetReady=true, Real88BTState=ready
 
 # System panels / CLIs
 system_profiler SPAirPortDataType | head -40
