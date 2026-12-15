@@ -1,0 +1,17 @@
+.DS_Store
+*.o
+*.d
+*.log
+build/
+Real88BT.kext/
+Real88WiFi.kext/
+Real88BLE.kext/
+Real88.xcodeproj/xcuserdata/
+bluetooth/RealtekBluetoothFirmware.xcodeproj/xcuserdata/
+wifi/MacKernelSDK
+wifi/MacKernelSDK/
+wifi/src/compat/fw_blobs.c
+# Track the ready-to-use distributed bundle under dist/Real88.kext
+dist/*
+!dist/Real88.kext/
+!dist/Real88.kext/**
