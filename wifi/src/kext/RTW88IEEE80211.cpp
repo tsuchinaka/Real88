@@ -1211,8 +1211,7 @@ void RTW88IEEE80211::processRxMgmt(struct sk_buff *skb)
                     doAssociate();
                 } else {
                     IOLog("rtw88: auth rejected by AP status=%u\n", status);
-                    _timer->cancelTimeout();
-                    _state = RTW88_STATE_IDLE;
+                    failConnect();
                 }
             }
         }
@@ -1235,10 +1234,7 @@ void RTW88IEEE80211::processRxMgmt(struct sk_buff *skb)
 
     case 0x00A0: /* disassoc */
     case 0x00C0: /* deauth */
-        if (_state == RTW88_STATE_CONNECTED ||
-            _state == RTW88_STATE_HANDSHAKING ||
-            (_state == RTW88_STATE_SCANNING &&
-             _scanReturnState == RTW88_STATE_CONNECTED)) {
+        {
             struct ieee80211_hdr_3addr *h3 =
                 (struct ieee80211_hdr_3addr *)skb->data;
             bool fromTarget = memcmp(h3->addr3, _targetBSS.bssid, 6) == 0 ||
@@ -1252,27 +1248,54 @@ void RTW88IEEE80211::processRxMgmt(struct sk_buff *skb)
             /* Log which frame and the reason code — the AP's reason for
              * dropping us a few seconds after connect (e.g. excessive retries
              * vs. class-3 violation) is the key diagnostic. */
-            {
+            uint16_t reason = 0;
+            if (skb->len >= sizeof(*h3) + 2) {
                 const uint8_t *rb = skb->data + sizeof(*h3);
-                uint16_t reason = (skb->len >= sizeof(*h3) + 2) ?
-                                  (uint16_t)(rb[0] | (rb[1] << 8)) : 0;
-                _deauthReason = reason;
+                reason = (uint16_t)(rb[0] | (rb[1] << 8));
+            }
+            _deauthReason = reason;
+
+            if (_state == RTW88_STATE_AUTHENTICATING ||
+                _state == RTW88_STATE_ASSOCIATING) {
+                IOLog("rtw88: %s from AP during connect, reason=%u\n",
+                      (stype == 0x00C0) ? "deauth" : "disassoc", reason);
+                failConnect();
+                kfree_skb(skb);
+                break;
+            }
+
+            if (_state == RTW88_STATE_CONNECTED ||
+                _state == RTW88_STATE_HANDSHAKING ||
+                (_state == RTW88_STATE_SCANNING &&
+                 _scanReturnState == RTW88_STATE_CONNECTED)) {
                 IOLog("rtw88: %s from AP, reason=%u — disconnecting\n",
                       (stype == 0x00C0) ? "deauth" : "disassoc", reason);
+                clearKeys();
+                _txBaActive = false;
+                rxBaTeardownAll();
+                if (_vif) {
+                    struct ieee80211_bss_conf *bss = &_vif->bss_conf;
+                    bss->assoc = false;
+                    bss->aid   = 0;
+                    _vif->cfg.assoc = false;
+                    _vif->cfg.aid   = 0;
+                    if (_hw && _hw->ops && _hw->ops->bss_info_changed)
+                        _hw->ops->bss_info_changed(_hw, _vif, bss, BSS_CHANGED_ASSOC);
+                }
+                releaseSta();
+                _assocAID = 0;
+                _state = RTW88_STATE_IDLE;
+                _scanReturnState = RTW88_STATE_IDLE;
+                if (_timer) _timer->cancelTimeout();
+                if (_parent)
+                    _parent->setLinkStatus(kIONetworkLinkValid);
+                if (_delegate) {
+                    UInt32 deauthReason = _deauthReason;
+                    _delegate->rtw88Event(kRTW88EventDeauth, &deauthReason);
+                }
             }
-            clearKeys();
-            _txBaActive = false;
-            rxBaTeardownAll();
-            _state = RTW88_STATE_IDLE;
-            _scanReturnState = RTW88_STATE_IDLE;
-            if (_parent)
-                _parent->setLinkStatus(kIONetworkLinkValid);
-            if (_delegate) {
-                UInt32 reason = _deauthReason;
-                _delegate->rtw88Event(kRTW88EventDeauth, &reason);
-            }
+            kfree_skb(skb);
         }
-        kfree_skb(skb);
         break;
 
     case 0x00D0: /* action */
@@ -2274,6 +2297,13 @@ IOReturn RTW88IEEE80211::cmdConnect(const char *ssid, const char *password, cons
     strlcpy(_password, password ? password : "", sizeof(_password));
     _wpa2 = (_targetBSS.cipher == WLAN_CIPHER_SUITE_CCMP);
     _deauthReason = 0;
+    _authRetries = 0;
+    if (_vif) {
+        _vif->bss_conf.assoc = false;
+        _vif->bss_conf.aid   = 0;
+        _vif->cfg.assoc = false;
+        _vif->cfg.aid   = 0;
+    }
     __atomic_store_n(&_connectCancelled, false, __ATOMIC_RELEASE);
     _state = RTW88_STATE_AUTHENTICATING;
 
@@ -2292,7 +2322,9 @@ void RTW88IEEE80211::connectTCFn(thread_call_param_t self, thread_call_param_t)
 
 void RTW88IEEE80211::doAuthenticate()
 {
-    if (authenticationCancelled() || !_powered || !_hw || !_vif) return;
+    if (authenticationCancelled()) return;
+    if (!_powered || !_hw || !_vif) { failConnect(); return; }
+    if (_state != RTW88_STATE_AUTHENTICATING) return;
 
     IOLog("rtw88: doAuthenticate entry — BSSID %02x:%02x:%02x:%02x:%02x:%02x ch=%u\n",
           _targetBSS.bssid[0], _targetBSS.bssid[1], _targetBSS.bssid[2],
@@ -2307,7 +2339,12 @@ void RTW88IEEE80211::doAuthenticate()
         if (!rtw88_is_scanning()) break;
         IOSleep(50);
     }
-    if (authenticationCancelled() || rtw88_is_scanning()) return;
+    if (authenticationCancelled()) return;
+    if (rtw88_is_scanning()) {
+        IOLog("rtw88: doAuthenticate: scan still active — aborting connect\n");
+        failConnect();
+        return;
+    }
     IOLog("rtw88: doAuthenticate: scan flag clear\n");
 
     /* Firmware settle delay.
@@ -2322,6 +2359,7 @@ void RTW88IEEE80211::doAuthenticate()
      * (~2 s), so the chip stays awake. */
     IOSleep(500);
     if (authenticationCancelled()) return;
+    if (_state != RTW88_STATE_AUTHENTICATING) return;
     IOLog("rtw88: doAuthenticate: firmware settled\n");
 
     /* ----- 1. Channel switch + BSSID (single mutex section) ----- *
@@ -2378,6 +2416,7 @@ void RTW88IEEE80211::doAuthenticate()
     }
 
     if (authenticationCancelled()) return;
+    if (_state != RTW88_STATE_AUTHENTICATING) return;
 
     /* Also update the vif bss_conf bssid so any driver-internal code
      * that reads it sees the right value. */
@@ -2394,7 +2433,11 @@ void RTW88IEEE80211::doAuthenticate()
     buildAuthReq(auth, &authlen);
     IOLog("rtw88: doAuthenticate: transmitting auth frame (%u bytes)\n", authlen);
     if (authenticationCancelled()) return;
-    txMgmtFrame(auth, authlen);
+    if (!txMgmtFrame(auth, authlen)) {
+        IOLog("rtw88: doAuthenticate: auth frame TX failed\n");
+        failConnect();
+        return;
+    }
     IOLog("rtw88: doAuthenticate: auth frame sent — waiting for response\n");
 
     // Do not overwrite a response-driven state transition after transmitting.
@@ -2405,14 +2448,24 @@ void RTW88IEEE80211::doAuthenticate()
 
 void RTW88IEEE80211::doAssociate()
 {
-    if (!_hw || !_vif) return;
+    if (authenticationCancelled()) return;
+    if (!_hw || !_vif) { failConnect(); return; }
+    if (_state != RTW88_STATE_AUTHENTICATING) return;
 
     uint8_t assoc[256] = {};
     uint32_t assoclen  = 0;
-    if (authenticationCancelled() || !buildAssocReq(assoc, &assoclen)) return;
+    if (!buildAssocReq(assoc, &assoclen)) {
+        IOLog("rtw88: failed to build assoc request\n");
+        failConnect();
+        return;
+    }
     // Publish the state before TX: a fast response may arrive during submission.
     _state = RTW88_STATE_ASSOCIATING;
-    if (!txMgmtFrame(assoc, assoclen)) { _state = RTW88_STATE_IDLE; return; }
+    if (!txMgmtFrame(assoc, assoclen)) {
+        IOLog("rtw88: assoc request TX failed\n");
+        failConnect();
+        return;
+    }
     if (authenticationCancelled() || _state != RTW88_STATE_ASSOCIATING) return;
     uint64_t d; clock_interval_to_deadline(3000, kMillisecondScale, &d); _timer->wakeAtTime(d);
 }
@@ -2427,7 +2480,7 @@ void RTW88IEEE80211::processAssocResponse(struct sk_buff *skb)
 
     if (status != 0) {
         IOLog("rtw88: assoc failed status=%u\n", status);
-        _state = RTW88_STATE_IDLE;
+        failConnect();
         return;
     }
     IOLog("rtw88: associated! AID=%u\n", aid);
@@ -2768,6 +2821,18 @@ void RTW88IEEE80211::cancelAuthentication()
     if (_connectTC) thread_call_cancel_wait(_connectTC);
 }
 
+void RTW88IEEE80211::failConnect()
+{
+    if (_timer) _timer->cancelTimeout();
+    __atomic_store_n(&_connectCancelled, true, __ATOMIC_RELEASE);
+    _state = RTW88_STATE_IDLE;
+    _scanReturnState = RTW88_STATE_IDLE;
+    if (_delegate) {
+        UInt32 fail = 1;
+        _delegate->rtw88Event(kRTW88EventAssocDone, &fail);
+    }
+}
+
 IOReturn RTW88IEEE80211::cmdDisconnect()
 {
     cancelAuthentication();
@@ -2831,13 +2896,17 @@ void RTW88IEEE80211::doDisconnect()
     /* Notify driver */
     struct ieee80211_bss_conf *bss = &_vif->bss_conf;
     bss->assoc = false;
+    bss->aid   = 0;
+    _vif->cfg.assoc = false;
+    _vif->cfg.aid   = 0;
     if (_hw->ops && _hw->ops->bss_info_changed)
         _hw->ops->bss_info_changed(_hw, _vif, bss, BSS_CHANGED_ASSOC);
     releaseSta();
+    _assocAID = 0;
 
     _state = RTW88_STATE_IDLE;
     _scanReturnState = RTW88_STATE_IDLE;
-    _timer->cancelTimeout();
+    if (_timer) _timer->cancelTimeout();
     if (_parent)
         _parent->setLinkStatus(kIONetworkLinkValid);
     if (_delegate) {
@@ -3643,13 +3712,19 @@ void RTW88IEEE80211::onTimer()
         break;
 
     case RTW88_STATE_AUTHENTICATING:
-        IOLog("rtw88: auth timeout, retrying\n");
-        if (!authenticationCancelled() && _connectTC) thread_call_enter(_connectTC);
+        if (authenticationCancelled()) break;
+        if (++_authRetries >= 3) {
+            IOLog("rtw88: auth timeout, giving up after %u retries\n", _authRetries - 1);
+            failConnect();
+            break;
+        }
+        IOLog("rtw88: auth timeout, retrying (%u)\n", _authRetries);
+        if (_connectTC) thread_call_enter(_connectTC);
         break;
 
     case RTW88_STATE_ASSOCIATING:
         IOLog("rtw88: assoc timeout\n");
-        _state = RTW88_STATE_IDLE;
+        failConnect();
         break;
 
     case RTW88_STATE_HANDSHAKING:

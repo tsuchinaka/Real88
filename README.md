@@ -17,7 +17,7 @@ A ready-to-use ad-hoc signed bundle is included in the repository at dist/Real88
 
 | Component | Binary | Size | SHA-256 |
 | --- | --- | ---: | --- |
-| Core | Contents/MacOS/Real88 | 1,942,624 B | 4f2be92334bc010a68934d6aec7ad6508cc270f1070d294bb35805038e0be9c6 |
+| Core | Contents/MacOS/Real88 | 1,942,720 B | 42170e0bb9c899ecd4fe24fd0620964a74fe775b7f2522c578698e306468f93a |
 | Wi-Fi front end | Contents/PlugIns/Real88WiFiMenu.kext/Contents/MacOS/Real88WiFiMenu | 175,728 B | 7367ad0c96f26fdc0bf63e63c1cfad7d2b80ac764877f2cdc948caf3cab4cae4 |
 | Bluetooth | Contents/PlugIns/Real88Bluetooth.kext/Contents/MacOS/Real88Bluetooth | 1,053,120 B | 5509df300ef38d1d2b4714b82099a663a1730e4791e34fd8984e8da0f57c5fef |
 

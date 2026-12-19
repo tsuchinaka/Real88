@@ -215,6 +215,7 @@ private:
     void      processAssocResponse(struct sk_buff *skb);
 
     void      doAuthenticate();
+    void      failConnect();
     void      cancelAuthentication();
     bool authenticationCancelled() const { return __atomic_load_n(&_connectCancelled, __ATOMIC_ACQUIRE); }
     void      doAssociate();
@@ -311,6 +312,7 @@ private:
 
     RTW88State          _state        = RTW88_STATE_IDLE;
     bool                _connectCancelled = true;
+    uint32_t            _authRetries  = 0;
     uint32_t            _deauthReason = 0;
     RTW88State          _scanReturnState = RTW88_STATE_IDLE;
     bool                _powered      = false;

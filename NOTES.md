@@ -49,6 +49,12 @@ The RTL8822CE shares radio/antenna hardware between Wi-Fi and Bluetooth. Real88 
 
 The previous default forced rtw88 wifi_only mode (clearing efuse.btcoex), which calls the WLAN-only antenna path (GNT_BT forced low, antenna path WLG). BLE scanning could still see very close advertisers, but Bluetooth Classic inquiry returned zero devices and pairing was impossible. The -real88coex boot argument fixed this live; the source now enables coexistence by default. -real88coex is retained as a legacy no-op, and -real88wifionly restores the old debug workaround (which breaks Classic Bluetooth).
 
+### Reconnect and connection-failure handling
+
+- Authentication/association failures (AP rejection, timeout, TX failure, scan busy, deauth during setup) notify the native front end immediately as a failed join instead of waiting for the 30 s join timeout, so macOS can retry promptly. Auth timeouts are limited to three attempts.
+- AP deauth/disassoc and local disconnects perform full teardown (keys/BlockAck/STA release, bss and vif assoc/aid cleared, link-down callback). Silent AP loss without a deauth frame has no separate watchdog.
+- Successful and failed joins are counted in the native `Real88NativeJoin` property (`requests ok failed ... linkdowns ...`).
+
 ### Native Wi-Fi front end and ABI safety
 
 - Real88WiFiMenu.kext subclasses private IO80211Family/IOSkywalkFamily classes. The ABI headers under kext/native/abi/tahoe are generated for the Tahoe 26.7 layout shared by builds 25G241, 25G332, 25G342, and 25G416.
